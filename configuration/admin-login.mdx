@@ -1,0 +1,154 @@
+---
+title: 'Log in as ChatGPT Team admin'
+description: 'Authenticate AutoTeam-F as ChatGPT Team admin via the web panel or CLI, import a session token, and sync Codex credentials using main-codex-sync.'
+---
+
+Admin login stores the ChatGPT Team workspace owner's session in `state.json` so that AutoTeam-F can perform privileged workspace operations — inviting new accounts, managing seats, kicking members, and running reconciliation. Until this step is completed, commands that interact with the ChatGPT API on behalf of the workspace will fail.
+
+The session state includes the admin email, session token, workspace ID, workspace name, and (optionally) the password used to log in. It persists across restarts and survives container rebuilds as long as the project directory is mounted as a volume.
+
+<Warning>
+  The session token stored in `state.json` is a long-lived credential. If it expires or is revoked — for example after a password change or a ChatGPT security event — all workspace operations will return 401 or 403 errors. Re-run the admin login flow to refresh it. You can check the current state from the web panel's Settings page or with `autoteam admin-login --status` (if available).
+</Warning>
+
+## Log in via the web panel
+
+The Settings page in the AutoTeam-F web dashboard provides a guided admin login flow.
+
+<Steps>
+  <Step title="Open the Settings page">
+    Navigate to your AutoTeam-F web panel and click **Settings** in the sidebar.
+    If `API_KEY` is configured, you will need to authenticate first.
+    See [Web dashboard](/features/web-dashboard) for access details.
+  </Step>
+  <Step title="Enter admin credentials">
+    In the **Admin login** section, enter the email address and password of the ChatGPT Team
+    workspace owner account, then click **Login**.
+  </Step>
+  <Step title="Complete any 2FA or OTP step">
+    If the account has two-factor authentication enabled, the panel will prompt for the
+    one-time code. Enter the code from your authenticator app or email and confirm.
+  </Step>
+  <Step title="Verify the saved state">
+    After a successful login the panel displays the detected workspace name and workspace ID.
+    These values are saved to `state.json` in the project root.
+  </Step>
+</Steps>
+
+## Log in via the CLI
+
+Use the `autoteam admin-login` command when running AutoTeam-F without a browser, in a headless environment, or to script the login step.
+
+<Steps>
+  <Step title="Run the login command">
+    ```bash
+    uv run autoteam admin-login
+    ```
+
+    To skip the email prompt, pass the address directly:
+
+    ```bash
+    uv run autoteam admin-login --email you@example.com
+    ```
+  </Step>
+  <Step title="Follow the interactive prompts">
+    The command opens a Playwright-controlled browser session. Enter your ChatGPT password
+    when prompted. If a proxy is configured via `PLAYWRIGHT_PROXY_URL`, the browser traffic
+    routes through it automatically.
+    See [Environment variable reference](/configuration/env-reference) for proxy configuration.
+  </Step>
+  <Step title="Complete any 2FA step">
+    If the account has two-factor authentication, complete it in the Playwright browser window.
+    The login command waits for the session to be established before saving state.
+  </Step>
+  <Step title="Confirm the saved session">
+    On success the command prints the detected workspace name and workspace ID, then writes
+    them to `state.json`.
+  </Step>
+</Steps>
+
+## Import a session token directly
+
+If you already have a valid ChatGPT session token (e.g. extracted from a browser session), you can import it without running the browser flow:
+
+```bash
+curl -X POST http://localhost:8080/api/admin/login/session \
+  -H "X-API-Key: your_api_key" \
+  -H "Content-Type: application/json" \
+  -d '{"session_token": "eyJ..."}'
+```
+
+The endpoint validates the token against the ChatGPT API, resolves the workspace ID and name, and then writes the result to `state.json`.
+
+See [Admin API](/api/admin) for the full request and response schema.
+
+## What gets saved to state.json
+
+After a successful login `state.json` in the project root contains:
+
+```json
+{
+  "email": "admin@example.com",
+  "session_token": "eyJ...",
+  "password": "your_password",
+  "account_id": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "workspace_name": "My Team",
+  "updated_at": 1714000000.0
+}
+```
+
+| Field | Description |
+|---|---|
+| `email` | Admin account email address. |
+| `session_token` | ChatGPT session JWT used for workspace API calls. |
+| `password` | Password used during login, stored for convenience re-login. Omitted if you imported a session token directly. |
+| `account_id` | ChatGPT workspace UUID (used as the Team account ID in API calls). Must be a valid UUID — `user-xxx` style IDs are rejected. |
+| `workspace_name` | Human-readable name of the ChatGPT Team workspace. |
+| `updated_at` | Unix epoch timestamp of the last update. |
+
+AutoTeam-F reads these fields via `admin_state.load_admin_state()`. The file is written atomically through its resolved path to avoid corrupting Docker bind-mount soft links.
+
+## Main Codex sync
+
+Once admin login is complete you can optionally sync the admin account's Codex authentication to CPA using `main-codex-sync`. This is separate from the rotation pool — the admin's Codex credentials are kept in `auths/codex-main-*.json` and uploaded to CPA independently so that the admin account can always be used as a direct Codex session regardless of the pool's current rotation state.
+
+Run it after any admin login or password change:
+
+```bash
+uv run autoteam main-codex-sync
+```
+
+**Prerequisites:** `admin-login` must have been completed first. `main-codex-sync` reads the session token from `state.json` and performs the Codex OAuth flow on behalf of the admin account.
+
+**Output:** Creates or updates `auths/codex-main-*.json` in the project root and uploads the file to CPA. The file never enters the rotation pool.
+
+## Auth file format
+
+All Codex credential files — both admin (`codex-main-*.json`) and rotation pool accounts — use a naming convention and JSON structure compatible with CLIProxyAPI:
+
+**File name format:**
+
+```text
+codex-{email}-{plan_type}-{hash}.json
+```
+
+For example: `codex-user-example-com-plus-a3f9b2c1.json`
+
+**File contents:**
+
+```json
+{
+  "type": "codex",
+  "id_token": "eyJ...",
+  "access_token": "eyJ...",
+  "refresh_token": "rt_...",
+  "account_id": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "email": "user@example.com",
+  "expired": "2026-04-20T10:00:00Z",
+  "last_refresh": "2026-04-10T10:00:00Z"
+}
+```
+
+When `pull-cpa` downloads auth files from CPA, any files that do not already match this naming convention are automatically renamed to conform to it. Duplicate files for the same account are also cleaned up during the pull.
+
+For more on how auth files move through the rotation lifecycle, see [Account rotation](/features/rotation) and [CPA sync](/features/cpa-sync).

@@ -1,0 +1,282 @@
+---
+title: "Troubleshooting common issues in AutoTeam-F"
+description: "Fixes for installation errors, Codex OAuth failures, rotation anomalies, CPA sync edge cases, Docker permission issues, and web dashboard problems."
+---
+
+Most AutoTeam-F issues fall into one of six categories: installation environment problems, Codex OAuth failures during login, rotation and quota logic surprises, CPA sync edge cases, Docker volume and permission issues, and web dashboard display errors. The sections below cover the most frequently reported problems with specific steps to reproduce, diagnose, and resolve each one.
+
+## Installation issues
+
+<AccordionGroup>
+  <Accordion title="Playwright install failed">
+    If `uv sync` completes but browser automation fails with a missing executable error, Playwright's browser binaries were not installed:
+
+    ```bash
+    uv run playwright install chromium
+    uv run playwright install-deps chromium
+    ```
+
+    On Linux, `install-deps` installs the system libraries Chromium requires. On macOS and Windows, only `install chromium` is needed — system libraries are bundled.
+  </Accordion>
+
+  <Accordion title="macOS asyncio loop error (OBJC_DISABLE_INITIALIZE_FORK_SAFETY)">
+    Running `autoteam rotate` or any browser-backed command on macOS may fail with:
+
+    ```
+    playwright._impl._errors.Error: It looks like you are using Playwright Sync API inside the asyncio loop.
+    ```
+
+    This is a macOS fork-safety restriction. Work around it by setting the environment variable before running:
+
+    ```bash
+    export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES
+    uv run autoteam rotate
+    ```
+
+    To avoid setting this every session, add the export to your shell profile (`~/.zshrc` or `~/.bash_profile`).
+  </Accordion>
+
+  <Accordion title="Windows encoding error (.env UTF-8)">
+    On Windows, AutoTeam-F may fail to read `.env` if the file was saved in GBK or ANSI encoding, or if it uses an old inline-comment format. The fix:
+
+    1. Open `.env` in a text editor that shows encoding (VS Code shows it in the status bar).
+    2. Re-save the file as **UTF-8** (without BOM).
+    3. Use the supported inline comment format:
+
+    ```env
+    AUTO_CHECK_INTERVAL=300  # 5 minutes
+    ```
+
+    The current version handles UTF-8 and trailing inline comments on all platforms.
+  </Accordion>
+</AccordionGroup>
+
+## Login issues
+
+<AccordionGroup>
+  <Accordion title="Codex OAuth fails — authorization code not received">
+    The browser completes the OpenAI login page but the authorization code never arrives. Common causes:
+
+    1. **IP flagged by OpenAI or Cloudflare** — VPS IPs are frequently blocked. Switch to a residential proxy via `PLAYWRIGHT_PROXY_URL`.
+    2. **Cloudflare challenge not bypassed** — Update Chromium (`uv run playwright install chromium`) or change your network/proxy.
+    3. **Workspace selection failed** — The page structure may have changed. Check `screenshots/codex_04_*.png` for what the browser saw at the workspace step.
+    4. **Automatic callback not reachable** — If the browser and AutoTeam-F are not on the same machine, `http://localhost:1455/auth/callback` won't reach AutoTeam. Switch to manual callback: complete the browser login, then paste the final redirect URL into the prompt.
+    5. **Proxy intercepting local callback** — If `PLAYWRIGHT_PROXY_URL` is set, add a bypass so local traffic is not routed through it:
+
+    ```dotenv
+    PLAYWRIGHT_PROXY_BYPASS=localhost,127.0.0.1
+    ```
+
+    See [environment reference](/configuration/env-reference) for all proxy options.
+  </Accordion>
+
+  <Accordion title="Plan shows 'free' instead of 'team' after login">
+    The Codex API is returning a free-tier response even though the account is in the Team workspace. This almost always means `state.json` has a stale or incorrect `workspace_name` or `account_id`.
+
+    Inspect the current state:
+
+    ```bash
+    python -m json.tool state.json
+    ```
+
+    Check:
+    - `account_id` must be a valid UUID (format: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`). If it is an email address or a short string, it is wrong.
+    - `workspace_name` must match the exact display name of the Team workspace.
+
+    If `account_id` is wrong, use the self-diagnosis workflow to fix it without re-logging in — see [Reconcile: 401 self-diagnosis](/operations/reconcile#401-self-diagnosis-workflow).
+  </Accordion>
+
+  <Accordion title="Verification code never arrives">
+    The browser reaches the email verification step but no code is received, or AutoTeam keeps retrying with the same old code. Things to check:
+
+    - Verify CloudMail or Maillab is reachable and that the domain in `CLOUDMAIL_DOMAIN` / `MAILLAB_DOMAIN` matches what you expect.
+    - AutoTeam deduplicates by **mail ID**, not by the 6-digit code itself. If the inbox has old unread emails, those IDs are skipped. This prevents replaying old codes, but it means a backlog of old messages will be skipped before the new code is tried.
+    - If the browser is stuck on the `email-verification` step for a long time, the most likely cause is that the new verification email has not arrived yet, not that the code is wrong. Check the mailbox directly via the CloudMail or Maillab admin UI.
+
+    If mail delivery is consistently slow or unreliable, see [mail providers](/configuration/mail-providers) for provider options.
+  </Accordion>
+</AccordionGroup>
+
+## Rotation issues
+
+<AccordionGroup>
+  <Accordion title="rotate doesn't add new accounts">
+    If `autoteam rotate N` runs without adding accounts, start by checking whether the Team member count API call is succeeding:
+
+    ```bash
+    uv run autoteam status
+    ```
+
+    If `get_team_member_count` returns `-1`, the Team API call is failing. Verify:
+
+    - `state.json` exists and contains a `session_token` field (i.e., `admin-login` was completed).
+    - The `account_id` in `state.json` is a valid UUID. If it is not, run the [fix-account-id workflow](/operations/reconcile#401-self-diagnosis-workflow).
+  </Accordion>
+
+  <Accordion title="rotate target count seems wrong">
+    The number passed to `rotate N` or `fill N` is the **total Team member target**, not the number of accounts to add. The count includes:
+
+    - The workspace owner
+    - Any external members already in the workspace
+    - Locally managed accounts
+
+    So `autoteam rotate 5` on a workspace that already has an owner and one external member will only add three managed accounts, not five.
+  </Accordion>
+
+  <Accordion title="Old accounts reused but quota is still insufficient">
+    Standby accounts are reused in order of quota recovery. Before re-inviting, AutoTeam checks `quota_resets_at` — if the reset window has not passed, the account is considered quota-insufficient even if it is otherwise healthy.
+
+    If a probe returns `auth_error` (meaning the token is expired), AutoTeam additionally consults `last_quota` and `quota_resets_at` to decide whether to attempt a refresh. If the 5-hour reset window has passed since the account was exhausted, the old quota data is treated as stale and a fresh probe is attempted.
+
+    If accounts are consistently re-added with insufficient quota, check whether `quota_resets_at` values are realistic by inspecting `accounts.json` directly.
+  </Accordion>
+
+  <Accordion title="Team is over seat cap but cleanup didn't run automatically">
+    `rotate` includes automatic cleanup, but if rotation was interrupted or the cleanup step was skipped, you can run it manually:
+
+    ```bash
+    uv run autoteam cleanup 5
+    ```
+
+    Replace `5` with your target seat count. This kicks the lowest-priority members until the workspace is at or below the target. Priority order follows the same rules as reconcile over-cap kicks (orphan → auth_invalid → exhausted → personal → standby → lowest-quota active).
+  </Accordion>
+</AccordionGroup>
+
+## CPA sync issues
+
+<AccordionGroup>
+  <Accordion title="pull-cpa made local tokens appear older">
+    Older versions of AutoTeam overwrote local auth files with whatever CPA had, regardless of which was newer. The current version compares `last_refresh` and `expired` between the local file and the CPA copy. Only if the CPA copy is newer does it replace the local file.
+
+    If you believe a previous run overwrote a newer local token with an older CPA copy, re-login the affected account and then run:
+
+    ```bash
+    uv run autoteam pull-cpa
+    ```
+
+    Check the log output for these fields to confirm the comparison logic ran correctly:
+    - `local_kept_newer` — local file was more recent, CPA copy ignored
+    - `cpa_duplicates_deleted` — duplicate CPA entries removed
+    - `local_duplicates_deleted` — duplicate local entries removed
+  </Accordion>
+
+  <Accordion title="Duplicate auth files for the same account">
+    When an account is OAuth-imported multiple times or synced from different sources, multiple files with different names can accumulate for the same email address. The current `pull-cpa` implementation deduplicates on both sides: CPA keeps one copy, local keeps one copy, and both are renamed to match the standard `codex-{email}-{plan}-{hash}.json` convention.
+
+    Run a single pull-cpa pass to clean up any leftover duplicates:
+
+    ```bash
+    uv run autoteam pull-cpa
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Docker issues
+
+<AccordionGroup>
+  <Accordion title="Container keeps restarting">
+    Check the container logs first:
+
+    ```bash
+    docker compose logs
+    ```
+
+    The most common causes of restart loops are:
+    - A required config value is missing from `data/.env` (CPA URL, API key, mail provider credentials).
+    - CloudMail or CPA connectivity verification failed at startup. The startup wizard tests both connections and refuses to start if either fails. Confirm the services are reachable from inside the container.
+    - `data/.env` has encoding issues (see [Windows encoding error](#windows-encoding-error-env-utf-8) above, which also applies inside Docker on Windows hosts).
+  </Accordion>
+
+  <Accordion title="data/ directory permissions error">
+    The container entrypoint script runs `chmod -R 777 /app/data` automatically. If you still see permission errors, apply the fix from the host:
+
+    ```bash
+    sudo chmod -R 777 data/
+    ```
+
+    This is most commonly needed on Linux hosts where the `data/` directory was created by root.
+  </Accordion>
+
+  <Accordion title="Config lost after container rebuild">
+    If `data/.env`, `accounts.json`, `state.json`, or `auths/` disappear after `docker compose up --build`, the volume mount is missing from your `docker-compose.yml`. Verify it contains:
+
+    ```yaml
+    volumes:
+      - ./data:/app/data
+    ```
+
+    Without this mount, all state lives inside the container's writable layer and is discarded when the container is replaced. See [Docker deployment](/deployment/docker) for the full recommended configuration.
+  </Accordion>
+
+  <Accordion title="Can't reach host SOCKS5 proxy from inside the container">
+    If your proxy runs on the host machine (e.g., port 1080), use Docker's special hostname for the host:
+
+    ```dotenv
+    PLAYWRIGHT_PROXY_URL=socks5://host.docker.internal:1080
+    PLAYWRIGHT_PROXY_BYPASS=localhost,127.0.0.1
+    ```
+
+    If the proxy requires authentication:
+
+    ```dotenv
+    PLAYWRIGHT_PROXY_URL=socks5://username:password@host.docker.internal:1080
+    ```
+
+    Note that `host.docker.internal` resolves correctly on Docker Desktop (macOS and Windows). On Linux with the Docker Engine, you may need to add `--add-host=host.docker.internal:host-gateway` to your `docker-compose.yml` service definition, or use the host's actual LAN IP address.
+  </Accordion>
+</AccordionGroup>
+
+## Web dashboard issues
+
+<AccordionGroup>
+  <Accordion title="JSON parse error displayed in the dashboard">
+    A "JSON parse error" banner means the backend returned a non-JSON response — typically a 500 Internal Server Error. The frontend received HTML or plain text where it expected JSON. Check the backend logs for the root exception:
+
+    ```bash
+    docker compose logs   # Docker
+    # or check the terminal where you ran: uv run autoteam api
+    ```
+
+    Fix the underlying error shown in the logs, then reload the dashboard.
+  </Accordion>
+
+  <Accordion title="All action buttons are disabled">
+    The rotate, fill, cleanup, and similar account-pool operation buttons are disabled until admin login is completed. Go to the **Settings** page in the web panel and complete the admin login there, or run:
+
+    ```bash
+    uv run autoteam admin-login
+    ```
+
+    See [admin login](/configuration/admin-login) for details.
+  </Accordion>
+
+  <Accordion title="Workspace owner has no 'Remove' button">
+    Accounts with the `account-owner` role are not shown a Remove button in the Team Members page. This is intentional — the workspace owner cannot be removed through the standard member deletion API endpoint that AutoTeam-F uses, so the button is suppressed to avoid a confusing error.
+  </Accordion>
+
+  <Accordion title="Data is stale after refreshing the page">
+    The dashboard does not auto-poll for updates. After running a rotation, check, or reconcile operation, click the **Refresh** button at the bottom of the sidebar to re-fetch the current state from the backend.
+  </Accordion>
+</AccordionGroup>
+
+## Mail provider issues
+
+<AccordionGroup>
+  <Accordion title="Provider mismatch — login succeeds but account creation returns 401">
+    This is the most common migration issue for users coming from the upstream `cnitlrt/AutoTeam` repository. The upstream called its mail backend "cloudmail", but that backend is actually `maillab/cloud-mail`. AutoTeam-F defaults to `MAIL_PROVIDER=cf_temp_email` (the `dreamhunter2333/cloudflare_temp_email` backend), which uses a different API protocol.
+
+    The mismatch produces a deceptive sequence: the admin auth call returns 200 (because Maillab's catch-all route accepts the `cf_temp_email` auth path), but the subsequent mailbox creation call returns 401 with `{"code": 401, "message": "身份认证失效"}`.
+
+    To fix, explicitly set the correct provider in `data/.env`:
+
+    ```dotenv
+    MAIL_PROVIDER=maillab
+    MAILLAB_API_URL=https://your-maillab-instance.example.com
+    MAILLAB_USERNAME=admin@example.com
+    MAILLAB_PASSWORD=your-password
+    MAILLAB_DOMAIN=@example.com
+    ```
+
+    At startup, AutoTeam-F runs a lightweight protocol fingerprint check (`_sniff_provider_mismatch`) that compares the `base_url` response signatures against the configured `MAIL_PROVIDER` and warns if they do not match. If you see a warning about provider mismatch in the startup output, that is the first sign of this problem. See [mail providers](/configuration/mail-providers) for the full provider reference.
+  </Accordion>
+</AccordionGroup>

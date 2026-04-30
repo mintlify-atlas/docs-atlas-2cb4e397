@@ -1,0 +1,154 @@
+---
+title: "Account and Team member API endpoints"
+description: "GET and POST endpoints for listing accounts, checking status, kicking members, and deleting accounts from the AutoTeam-F local pool."
+---
+
+The accounts endpoints let you read the local account pool, inspect real-time quotas, move accounts out of the Team workspace, and delete accounts along with their local resources. All endpoints require `Authorization: Bearer <API_KEY>` unless noted otherwise.
+
+## GET /api/status
+
+Returns account statistics and real-time quota data for all active accounts.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/status
+```
+
+**Response fields:**
+
+<ResponseField name="summary" type="object">
+  Counts by status: `active`, `standby`, `exhausted`, `pending`, `personal`, `auth_invalid`, `orphan`
+</ResponseField>
+
+<ResponseField name="accounts" type="array">
+  List of account objects with email, status, quota, seat_type, and last_quota_check_at
+</ResponseField>
+
+---
+
+## GET /api/accounts
+
+Returns all accounts in the local pool regardless of status.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/accounts
+```
+
+---
+
+## GET /api/accounts/active
+
+Returns only accounts with status `active`.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/accounts/active
+```
+
+---
+
+## GET /api/accounts/standby
+
+Returns only accounts with status `standby`.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/accounts/standby
+```
+
+---
+
+## POST /api/accounts/{email}/kick
+
+Move an active account out of the Team workspace. Sets its status to `standby` in the local pool.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/accounts/user%40example.com/kick
+```
+
+<ParamField path="email" type="string" required>
+  URL-encoded email address of the account to kick
+</ParamField>
+
+---
+
+## DELETE /api/accounts/{email}
+
+Delete an account from the local pool and remove its auth file and email address resources.
+
+```bash
+curl -X DELETE -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/accounts/user%40example.com
+```
+
+<ParamField path="email" type="string" required>
+  URL-encoded email address of the account to delete
+</ParamField>
+
+<Warning>
+This permanently removes the account record and its `auths/codex-*.json` file. It also attempts to kick the account from the Team and delete the temporary email address. This action cannot be undone.
+</Warning>
+
+---
+
+## GET /api/team/members
+
+Returns all members of the ChatGPT Team workspace, including external members and pending invitations. Calls the ChatGPT internal API using the admin session.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/team/members
+```
+
+**Response fields:**
+
+<ResponseField name="members" type="array">
+  List of workspace members with email, user_id, role, and invite status
+</ResponseField>
+
+---
+
+## POST /api/team/members/remove
+
+Remove a member from the Team workspace or cancel a pending invitation.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "user@example.com", "user_id": "123", "type": "member"}' \
+  http://localhost:8787/api/team/members/remove
+```
+
+<ParamField body="email" type="string" required>
+  Email address of the member to remove
+</ParamField>
+
+<ParamField body="user_id" type="string" required>
+  User ID of the member (from GET /api/team/members)
+</ParamField>
+
+<ParamField body="type" type="string" required>
+  `member` to remove an existing member, `invite` to cancel a pending invitation
+</ParamField>
+
+---
+
+## GET /api/logs
+
+Returns recent log entries from the running AutoTeam-F instance.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  "http://localhost:8787/api/logs?limit=100&since=0"
+```
+
+<ParamField query="limit" type="integer">
+  Maximum number of log lines to return (default: 100)
+</ParamField>
+
+<ParamField query="since" type="integer">
+  Return only log entries after this Unix timestamp (default: 0 = all)
+</ParamField>

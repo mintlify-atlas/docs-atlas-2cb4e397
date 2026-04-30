@@ -1,0 +1,120 @@
+---
+title: "Automated ChatGPT Team seat rotation and quota management"
+description: "Automatically replace exhausted Codex quota accounts, recycle standby slots, and keep your ChatGPT Team at a target headcount with minimal manual work."
+---
+
+Rotation is the core automation in AutoTeam-F: it checks every active account's Codex quota, moves exhausted accounts to a standby pool, promotes or registers replacements, and keeps your ChatGPT Team workspace at a fixed total headcount. Because it prefers recycling accounts whose quota has already recovered, you spend fewer registration cycles and reduce the risk of hitting OpenAI rate limits.
+
+## How rotation works
+
+Each rotation run walks through a fixed sequence of steps:
+
+<Steps>
+  <Step title="Sync Team state">
+    AutoTeam-F fetches the live member list from `/backend-api/accounts/{account_id}/users` and reconciles it with the local `accounts.json`. Misaligned records (e.g. a member present in the workspace but marked `standby` locally) are corrected before quota checks begin.
+  </Step>
+  <Step title="Check quotas on active accounts">
+    Every account with status `active` and a valid `auth_file` is queried against OpenAI's usage API. If the 5-hour remaining quota falls below `AUTO_CHECK_THRESHOLD`, the account is marked `exhausted` and its `quota_resets_at` timestamp is recorded.
+  </Step>
+  <Step title="Mark exhausted and kick">
+    Accounts marked `exhausted` are removed from the Team workspace. Their status is updated to `standby`; the auth file is retained so the account can be re-invited later.
+  </Step>
+  <Step title="Recycle standby accounts">
+    Before creating new accounts, AutoTeam-F scans the standby pool and sorts it so accounts whose quota reset time has already passed come first. Recovered standby accounts are re-invited to the Team and promoted to `active`.
+  </Step>
+  <Step title="Register new accounts if needed">
+    Only if standby recycling cannot fill the remaining gap does the system spin up new accounts: a temporary email address is created, the ChatGPT registration flow runs via Playwright, and a Codex OAuth token is obtained.
+  </Step>
+  <Step title="Sync active auth files to CPA">
+    Once the headcount target is met, every `active` account's auth file is uploaded to CLIProxyAPI so downstream Codex CLI clients have fresh credentials.
+  </Step>
+</Steps>
+
+<Note>
+The target number you pass to `rotate` — for example `5` — refers to the **total Team headcount**, including the owner account and any external members already in the workspace. If your Team already has an owner plus one external member, `rotate 5` will aim to bring the total to 5, meaning only 3 managed slots are filled.
+</Note>
+
+## CLI and API usage
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    # Rotate to a total Team headcount of 5
+    uv run autoteam rotate 5
+
+    # Rotate using the default target (5)
+    uv run autoteam rotate
+    ```
+  </Tab>
+  <Tab title="API">
+    ```bash
+    curl -X POST \
+      -H "Authorization: Bearer KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"target": 5}' \
+      http://localhost:8787/api/tasks/rotate
+    ```
+  </Tab>
+</Tabs>
+
+See [CLI commands reference](/reference/cli-commands) for the full list of flags, and [API — Tasks](/api/tasks) for the complete request and response schema.
+
+## Auto-inspection
+
+When you run `uv run autoteam api`, a background loop periodically calls the same rotation logic without any manual trigger. The interval and threshold are controlled by two environment variables:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AUTO_CHECK_INTERVAL` | `300` (5 min) | Seconds between consecutive background checks |
+| `AUTO_CHECK_THRESHOLD` | `10` | 5-hour quota percentage below which an account is considered exhausted |
+| `AUTO_CHECK_MIN_LOW` | `2` | Minimum number of accounts below threshold before rotation is triggered |
+
+You can also adjust `AUTO_CHECK_INTERVAL` and the threshold live from the **Settings** page in the web dashboard without restarting the server.
+
+### Configuring thresholds
+
+Set these in your `.env` file (or `data/.env` for Docker deployments):
+
+```dotenv
+AUTO_CHECK_INTERVAL=300
+AUTO_CHECK_THRESHOLD=10
+AUTO_CHECK_MIN_LOW=2
+```
+
+A lower `AUTO_CHECK_THRESHOLD` means accounts are rotated out later (more quota is consumed before the switch). A higher value rotates them out earlier, keeping more headroom for users. See [environment reference](/configuration/env-reference) for all options.
+
+<Tip>
+The standby recycling step means accounts are never wasted. An account that was exhausted and kicked earlier in the day will be the first candidate for re-invitation once its quota window resets — no new registration, no new email, no new Playwright session required. Over time, a well-sized standby pool means registration runs become rare.
+</Tip>
+
+## fill vs rotate
+
+AutoTeam-F provides two commands that both add members to the Team workspace, but they behave differently:
+
+| Command | Behavior |
+|---|---|
+| `uv run autoteam rotate N` | Full rotation cycle: checks quotas, moves exhausted accounts to standby, recycles recovered standby accounts, creates new accounts only if needed, then syncs to CPA. |
+| `uv run autoteam fill N` | Additive-only: brings total headcount up to N without checking or removing any existing active accounts. Faster when you know seats are available and quotas are healthy. |
+
+Use `rotate` for regular automated maintenance. Use `fill` when you want to top up the headcount quickly without triggering quota checks or standby recycling.
+
+## Cleanup
+
+To reduce the Team headcount, use `cleanup`:
+
+```bash
+uv run autoteam cleanup 5
+```
+
+This removes excess members until the total Team headcount equals the specified target. Members are removed in priority order: exhausted accounts first, then standby, then active accounts with the least remaining quota. Cleanup also runs automatically at the end of a rotation if the Team is over the target count.
+
+## Account states involved in rotation
+
+| State | Meaning |
+|---|---|
+| `active` | In the Team workspace; quota is available |
+| `exhausted` | In the Team workspace; quota is at or below the threshold, pending removal |
+| `standby` | Removed from the Team; waiting for quota to recover or to be recycled |
+| `pending` | Registration or invite flow in progress |
+
+For the full state machine and reconciliation rules, see [account states](/operations/account-states).

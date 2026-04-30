@@ -1,0 +1,214 @@
+---
+title: "Admin login and diagnostic API endpoints"
+description: "Multi-step admin login flow, reconcile, diagnose, fix-account-id, and auto-check config endpoints for AutoTeam-F operations and troubleshooting."
+---
+
+The admin endpoints cover the multi-step ChatGPT Team admin login flow, account reconciliation, and self-diagnostics. The login endpoints manage a stateful browser session — work through them in sequence. All endpoints except `GET /api/admin/status` require `Authorization: Bearer <API_KEY>`.
+
+## Admin login flow
+
+Admin login is a stateful multi-step process driven by a Playwright browser session. Complete the steps in order.
+
+### GET /api/admin/status
+
+Check whether an admin is currently logged in.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/admin/status
+```
+
+### POST /api/admin/login/start
+
+Start the login flow for a given admin email.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "admin@example.com"}' \
+  http://localhost:8787/api/admin/login/start
+```
+
+<ParamField body="email" type="string" required>
+  ChatGPT Team admin email address
+</ParamField>
+
+### POST /api/admin/login/session
+
+Import an existing `session_token` directly instead of going through the password/code flow.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "admin@example.com", "session_token": "__Secure-next-auth.session-token=..."}' \
+  http://localhost:8787/api/admin/login/session
+```
+
+<ParamField body="email" type="string" required>
+  Admin email address
+</ParamField>
+
+<ParamField body="session_token" type="string" required>
+  Valid `__Secure-next-auth.session-token` cookie value from an existing browser session
+</ParamField>
+
+### POST /api/admin/login/password
+
+Submit the account password after the login flow reaches the password step.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"password": "your-password"}' \
+  http://localhost:8787/api/admin/login/password
+```
+
+### POST /api/admin/login/code
+
+Submit the email verification code (2FA/magic link) when prompted.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"code": "123456"}' \
+  http://localhost:8787/api/admin/login/code
+```
+
+### POST /api/admin/login/workspace
+
+Select the Team workspace when multiple organizations are available.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"option_id": "0"}' \
+  http://localhost:8787/api/admin/login/workspace
+```
+
+<ParamField body="option_id" type="string" required>
+  Zero-indexed string of the workspace option to select (e.g. `"0"` for the first workspace)
+</ParamField>
+
+### POST /api/admin/login/cancel
+
+Cancel a login flow that is in progress.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/admin/login/cancel
+```
+
+### POST /api/admin/logout
+
+Clear the saved admin session from `state.json`.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/admin/logout
+```
+
+---
+
+## Reconciliation
+
+### POST /api/admin/reconcile
+
+Scan the workspace member list against `accounts.json` and repair anomalies. Detects orphan (workspace seat + no local auth), ghost (in workspace + no local record), misaligned (workspace active + local standby), exhausted-not-kicked, and over-cap situations.
+
+```bash
+# Live run
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  "http://localhost:8787/api/admin/reconcile?dry_run=0"
+
+# Preview only (no changes)
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  "http://localhost:8787/api/admin/reconcile?dry_run=1"
+```
+
+<ParamField query="dry_run" type="integer">
+  `0` to apply changes (default), `1` to preview without making changes
+</ParamField>
+
+**Response fields:**
+
+<ResponseField name="kicked" type="integer">Accounts kicked from workspace (auth_invalid/exhausted/personal)</ResponseField>
+<ResponseField name="orphan_kicked" type="integer">Orphan accounts kicked (workspace seat + no local auth)</ResponseField>
+<ResponseField name="orphan_marked" type="integer">Orphan accounts marked for manual re-login (RECONCILE_KICK_ORPHAN=false)</ResponseField>
+<ResponseField name="misaligned_fixed" type="integer">Misaligned accounts corrected (workspace active → local active)</ResponseField>
+<ResponseField name="exhausted_marked" type="integer">Exhausted accounts marked (quota 100% but not yet kicked)</ResponseField>
+<ResponseField name="ghost_kicked" type="integer">Ghost accounts kicked (in workspace, no local record)</ResponseField>
+<ResponseField name="ghost_seen" type="integer">Ghost accounts seen but not kicked (RECONCILE_KICK_GHOST=false)</ResponseField>
+<ResponseField name="over_cap_kicked" type="integer">Accounts kicked to bring Team within target seat count</ResponseField>
+<ResponseField name="flipped_to_active" type="integer">Standby accounts promoted to active (found matching team auth file)</ResponseField>
+
+---
+
+## Diagnostics
+
+### GET /api/admin/diagnose
+
+Check the real status of four ChatGPT API endpoints to diagnose 401 "Must be part of this workspace" errors without requiring a logout and re-login.
+
+```bash
+KEY="$(grep '^API_KEY' .env | cut -d= -f2)"
+curl -s -H "Authorization: Bearer $KEY" \
+  http://localhost:8787/api/admin/diagnose | jq
+```
+
+Returns the live response status from the four diagnostic endpoints so you can identify which one is returning 401.
+
+### POST /api/admin/fix-account-id
+
+Hot-fix `account_id` by re-fetching it from `/backend-api/accounts` (the authoritative source) and updating `state.json`.
+
+```bash
+KEY="$(grep '^API_KEY' .env | cut -d= -f2)"
+curl -s -X POST -H "Authorization: Bearer $KEY" \
+  http://localhost:8787/api/admin/fix-account-id | jq
+```
+
+<Tip>
+Run `diagnose` first to confirm the problem is a mismatched `account_id`, then run `fix-account-id` to repair it without re-doing the full login flow.
+</Tip>
+
+---
+
+## Auto-check configuration
+
+### GET /api/config/auto-check
+
+Read the current background inspection configuration.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/config/auto-check
+```
+
+### PUT /api/config/auto-check
+
+Update the inspection interval and threshold at runtime (no restart required).
+
+```bash
+curl -X PUT \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"interval": 300, "threshold": 10, "min_low": 2}' \
+  http://localhost:8787/api/config/auto-check
+```
+
+<ParamField body="interval" type="integer">
+  Inspection interval in seconds (maps to AUTO_CHECK_INTERVAL)
+</ParamField>
+
+<ParamField body="threshold" type="integer">
+  Quota percentage below which an account is considered low (maps to AUTO_CHECK_THRESHOLD)
+</ParamField>
+
+<ParamField body="min_low" type="integer">
+  Minimum number of low-quota accounts required to trigger rotation (maps to AUTO_CHECK_MIN_LOW)
+</ParamField>

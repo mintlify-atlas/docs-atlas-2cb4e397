@@ -1,133 +1,85 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
-icon: 'star'
+title: "AutoTeam-F: ChatGPT Team account rotation tool"
+description: "AutoTeam-F automates ChatGPT Team seat rotation, free-account generation, and Codex auth sync to CLIProxyAPI — enhanced fork with bug fixes."
 ---
 
-## Setting up
+AutoTeam-F is an open-source tool for managing ChatGPT Team seat rotation and Codex authentication. It automates the full lifecycle: registering temporary accounts, rotating them into and out of your Team workspace, and syncing valid Codex auth files to CLIProxyAPI (CPA). The **F** stands for **Fix + Free** — it ships critical bug fixes over the upstream project and adds bulk free Personal account generation.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Install AutoTeam-F and run your first rotation in minutes
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Docker Deployment" icon="docker" href="/deployment/docker">
+    Deploy with Docker Compose and persistent data volumes
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Configuration Reference" icon="sliders" href="/configuration/env-reference">
+    All environment variables, mail providers, and runtime settings
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Full HTTP API documentation with request and response schemas
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What AutoTeam-F does
 
-Everything you need to create world-class documentation.
+AutoTeam-F keeps a fixed number of active seats in your ChatGPT Team workspace. When accounts run low on quota, the tool automatically rotates them out, recycles old accounts once quota resets, and registers new ones as needed. All active Codex auth files are pushed to CPA so your Codex CLI always has fresh credentials.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={2}>
+  <Card title="Team seat rotation" icon="rotate" href="/features/rotation">
+    Intelligent rotation with quota checks and standby recycling
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Free account generation" icon="user-plus" href="/features/free-accounts">
+    Bulk-generate Personal plan accounts via the Team invite pipeline
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="OAuth import" icon="key" href="/features/oauth-import">
+    Import accounts manually via Codex OAuth with auto or manual callback
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
+  <Card title="CPA sync" icon="arrows-rotate" href="/features/cpa-sync">
+    Bidirectional sync of Codex auth files with CLIProxyAPI
   </Card>
-</Columns>
+  <Card title="Web dashboard" icon="display" href="/features/web-dashboard">
+    Manage all operations from a browser-based dashboard
+  </Card>
+  <Card title="Account reconciliation" icon="scale-balanced" href="/operations/reconcile">
+    Detect and repair orphan, ghost, and misaligned accounts
+  </Card>
+</CardGroup>
 
-## Make your content agent ready
+## Get started
 
-Make your docs work for humans and AI agents alike.
+<Steps>
+  <Step title="Install dependencies">
+    Run the setup script (Linux) or install manually on Windows/macOS.
 
-<Columns cols={2}>
-  <Card
-    title="Prompt component"
-    icon="robot"
-    href="/agent-ready/prompt"
-  >
-    Embed shareable AI prompts readers can copy or open in Cursor.
-  </Card>
-  <Card
-    title="Visibility"
-    icon="eye"
-    href="/agent-ready/visibility"
-  >
-    Show different content to humans and agents reading your docs.
-  </Card>
-  <Card
-    title="Contextual menu"
-    icon="bolt"
-    href="/agent-ready/contextual"
-  >
-    Give readers one-click access to Claude, ChatGPT, Cursor, and more.
-  </Card>
-  <Card
-    title="AI coding tools"
-    icon="wand-magic-sparkles"
-    href="/ai-tools/claude-code"
-  >
-    Set up Claude Code, Cursor, or Windsurf with Mintlify's skill.
-  </Card>
-</Columns>
+    ```bash
+    bash setup.sh
+    # or manually:
+    uv sync && uv run playwright install chromium
+    ```
+  </Step>
+  <Step title="Start the web panel">
+    Launch the API server and open the web dashboard at `http://localhost:8787`.
 
-## Need inspiration?
+    ```bash
+    uv run autoteam api
+    ```
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    On first launch, a configuration wizard guides you through setting up your mail provider, CPA URL, and API key.
+  </Step>
+  <Step title="Log in as admin">
+    In the dashboard, go to **Settings** and enter your ChatGPT Team admin email to complete the Playwright-assisted login flow.
+  </Step>
+  <Step title="Run your first rotation">
+    Click **Smart Rotate** in the **Account Pool** page, or run from the CLI:
+
+    ```bash
+    uv run autoteam rotate 5
+    ```
+
+    AutoTeam-F syncs your Team roster, checks quotas, rotates exhausted accounts, and pushes active auth files to CPA.
+  </Step>
+</Steps>
+
+<Note>
+  AutoTeam-F is for personal learning and research only. Use of this tool may violate OpenAI's Terms of Service. You are responsible for any account bans or IP restrictions that result.
+</Note>

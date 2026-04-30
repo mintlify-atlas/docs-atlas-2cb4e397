@@ -1,0 +1,127 @@
+---
+title: "Account states, seat types, and lifecycle in AutoTeam-F"
+description: "Reference for every status value and seat_type in accounts.json: state transitions, orphan edge cases, and the 24-hour quota deduplication mechanism."
+---
+
+Every account managed by AutoTeam-F carries a `status` field that drives rotation, reconciliation, and CPA sync decisions. Understanding the full lifecycle — from registration through exhaustion, standby, and eventual re-use — helps you interpret the dashboard, diagnose reconcile output, and decide when manual intervention is needed.
+
+## Status enum
+
+The `status` field in `accounts.json` can hold one of seven values, defined as constants in `src/autoteam/accounts.py`.
+
+| Status | Meaning | When the system enters this state |
+|---|---|---|
+| `active` | Account is in the Team workspace and considered usable. Has a valid `auth_file` locally. | Registration completes successfully (`pending → active`), or a standby account is re-invited and its quota has recovered. |
+| `exhausted` | Account is still in the Team workspace but quota is depleted. Waiting to be removed. | `cmd_check` detects quota at or below `AUTO_CHECK_THRESHOLD`, or reconcile finds a member whose `last_quota` snapshot shows 100% usage across the 5-hour and weekly windows. The account is **not kicked immediately** — normal `rotate` logic handles removal to avoid `token_revoked` rate-limiting. |
+| `standby` | Account has been removed from the Team workspace. Eligible for re-use once quota recovers. | An `exhausted` account is kicked from the workspace by `rotate` or `cleanup`. |
+| `pending` | Account registration or invitation is in progress and not yet complete. | `add_account()` is called when a new account is first created, before OAuth completes. Reconcile promotes `pending` accounts found in the workspace to `active`. |
+| `personal` | Account voluntarily left the Team and authenticated via personal Codex OAuth. No longer participates in Team seat rotation. | The "generate free accounts" pipeline runs (`leave_workspace=true`), or an account is manually designated as personal. |
+| `auth_invalid` | The `auth_file` token is no longer valid — a 401 or 403 was returned. Waiting for reconcile cleanup or manual re-login. | `cmd_check --include-standby` detects a 401/403 during the standby quota probe, or reconcile kicks an orphan account and updates the local record. |
+| `orphan` | The account still holds a seat in the workspace, but the local `auth_file` is missing. | Reconcile finds an active workspace member with no matching local auth file, and `RECONCILE_KICK_ORPHAN=false` is set. With the default `true`, the account is kicked instead and marked `auth_invalid`. |
+
+### Actions and transitions per status
+
+- **`active`** — Included in CPA sync. Quota checked by `cmd_check`. Eligible as a rotation target. Transitions to `exhausted` when quota is low, to `auth_invalid` when a 401/403 is detected, or to `orphan` when reconcile finds the `auth_file` missing.
+- **`exhausted`** — Excluded from new rotation targets. `rotate` kicks the account from the workspace, moving it to `standby`.
+- **`standby`** — Re-invite candidate. `get_standby_accounts()` sorts quota-recovered accounts first. When `cmd_check --include-standby` probes quota and sees a 401/403, the account moves to `auth_invalid`.
+- **`pending`** — Ignored by rotation and sync until registration completes. Reconcile can promote to `active` if the workspace confirms membership.
+- **`personal`** — Excluded from Team rotation. Quota can still be probed if `cmd_check` covers personal accounts.
+- **`auth_invalid`** — Excluded from all rotation and sync paths. Reconcile will kick the account from the workspace if it still holds a seat.
+- **`orphan`** — Excluded from rotation. Awaits manual re-login. If `RECONCILE_KICK_ORPHAN` is subsequently set to `true` and reconcile runs again, the account is kicked and marked `auth_invalid`.
+
+## Seat type field
+
+The `seat_type` field records what kind of ChatGPT Team seat the account was granted during the invite flow. It is written to `accounts.json` at invite time and used for diagnostics.
+
+| `seat_type` | Meaning | When it is assigned |
+|---|---|---|
+| `chatgpt` | Full ChatGPT Team seat. The `PATCH` invite call with `seat_type=default` succeeded. | Normal invite path completes successfully. |
+| `codex` | Codex-only seat (`usage_based`). The `PATCH` to upgrade the seat to `default` failed, but the fallback `usage_based` seat was retained rather than losing the account entirely. | Invite POST succeeds but PATCH fails after retries. The account stays in the pool with a Codex-only seat rather than being discarded. |
+| `unknown` | Seat type was not recorded or the account was imported manually without specifying a type. | Older records created before seat tracking was added, or manual OAuth imports that do not pass an explicit `seat_type`. |
+
+## The `last_quota_check_at` field
+
+`last_quota_check_at` stores the Unix epoch timestamp (seconds) of the most recent successful quota probe for an account. It is written by `_probe_standby_quota` when quota data is successfully retrieved.
+
+The 24-hour deduplication window works as follows: when `cmd_check --include-standby` iterates over the standby pool, it skips any account whose `last_quota_check_at` is within the last 86,400 seconds. This prevents redundant Codex API calls for accounts that were already checked recently and avoids rate-limiting.
+
+Importantly, if a probe returns a `network_error` (DNS failure, timeout, SSL error, 5xx, 429, or unexpected JSON), the timestamp is **not** updated. This means a transient network error does not lock an account out of probing for 24 hours — the next scheduled check will retry immediately.
+
+## State machine
+
+The following diagram shows the full account lifecycle, reproduced from `docs/architecture.md`:
+
+```text
+             ┌───────────── 额度恢复 / 登录成功 ──────────────┐
+             │                                                │
+             ↓                                                │
+pending ──> active ──额度不足──> exhausted ──移出 Team──> standby
+             │                                                │
+             │                                      ┌─ 401/403 探测
+             │                                      ↓
+             │                               auth_invalid ──对账 KICK──> (删除 / 重登)
+             │
+             └── 对账发现本地 auth_file 缺失 ──> orphan ──人工补登──> active
+                                                   │
+                                                   └── RECONCILE_KICK_ORPHAN=true ──> KICK
+```
+
+The following transitions describe the full account lifecycle:
+
+**Registration → active**
+A new account starts as `pending` when first added to the pool. Once the registration and Codex OAuth flow completes successfully, the account is promoted to `active`. Reconcile can also perform this transition if the workspace already reflects the account as a member while the local record is still `pending`.
+
+**active → exhausted**
+When `cmd_check` finds that an active account's quota has dropped to or below `AUTO_CHECK_THRESHOLD` (default 10%), the account is marked `exhausted`. Reconcile applies the same mark if it detects that the `last_quota` snapshot shows 100% usage across both the 5-hour and weekly windows. The account remains in the workspace — kicking happens in the next rotation cycle.
+
+**exhausted → standby**
+`rotate` or `cleanup` kicks the exhausted account from the Team workspace. The local record transitions to `standby`. `quota_exhausted_at` and `quota_resets_at` are recorded so that future re-use decisions can check whether the quota reset window has passed.
+
+**standby → active**
+When rotation needs to fill seats, `get_standby_accounts()` returns candidates sorted with quota-recovered accounts first (those past their `quota_resets_at`). The selected account is re-invited to the workspace, its Codex OAuth is refreshed, and its status returns to `active`.
+
+**active or standby → auth_invalid**
+If a 401 or 403 is returned when checking quota (`cmd_check --include-standby`), the account is marked `auth_invalid`. The account is excluded from rotation and sync. Reconcile will kick it from the workspace on the next run.
+
+**active → orphan**
+Reconcile detects that a workspace member marked `active` locally has no corresponding `auth_file` on disk. If `RECONCILE_KICK_ORPHAN=false`, the account is marked `orphan` and left for manual re-login. Manual re-login and a subsequent reconcile or sync run will restore the account to `active`. If `RECONCILE_KICK_ORPHAN=true` (the default), the account is kicked and marked `auth_invalid` instead.
+
+## The `accounts.json` file format
+
+AutoTeam-F stores all account state in `accounts.json` at the project root (or at `/app/data/accounts.json` inside Docker). Each element in the JSON array represents one account.
+
+| Field | Type | Description |
+|---|---|---|
+| `email` | string | Account email address. Primary key used in all lookups. |
+| `password` | string | Account password. Used for re-login flows. |
+| `cloudmail_account_id` | string \| null | Internal ID of the temporary mailbox in CloudMail or Maillab, if created by AutoTeam. |
+| `status` | string | One of the seven status values above. |
+| `seat_type` | string | One of `chatgpt`, `codex`, `unknown`. |
+| `auth_file` | string \| null | Relative path to the Codex auth JSON file under `auths/`. Null until OAuth completes. |
+| `quota_exhausted_at` | number \| null | Unix timestamp when the account was marked exhausted. |
+| `quota_resets_at` | number \| null | Unix timestamp after which quota is expected to have recovered (derived from Codex usage API). |
+| `last_quota_check_at` | number \| null | Unix timestamp of the most recent successful standby quota probe. Used for 24h deduplication. |
+| `created_at` | number | Unix timestamp when the record was first created. |
+| `last_active_at` | number \| null | Unix timestamp of the last time this account was actively serving requests. |
+
+Example record:
+
+```json
+{
+  "email": "user-abc123@example.com",
+  "password": "Correct-Horse7!",
+  "cloudmail_account_id": "cm_7f4a2b",
+  "status": "active",
+  "seat_type": "chatgpt",
+  "auth_file": "auths/codex-user-abc123@example.com-team-a1b2c3.json",
+  "quota_exhausted_at": null,
+  "quota_resets_at": null,
+  "last_quota_check_at": 1745800000,
+  "created_at": 1745700000,
+  "last_active_at": 1745800000
+}
+```
+
+<Note>
+  Accounts with `status: personal` left the Team workspace voluntarily as part of the free-account generation pipeline (`leave_workspace=true`). They authenticated via personal Codex OAuth rather than Team OAuth and are no longer subject to seat rotation or workspace reconciliation. Their `auth_file` entries under `auths/` use the same naming convention but carry a `personal` plan label. If the parent admin account's Team workspace is revoked by OpenAI, personal accounts derived from that workspace will also become invalid, because OpenAI's risk controls associate them with the originating IP, device fingerprint, and invite chain — not just workspace membership.
+</Note>

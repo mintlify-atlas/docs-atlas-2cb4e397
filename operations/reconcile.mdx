@@ -1,0 +1,162 @@
+---
+title: "Reconcile Team workspace against your local account pool"
+description: "How the reconcile command aligns your ChatGPT Team workspace with accounts.json, handles eight anomaly types, and previews changes with dry-run mode."
+---
+
+Reconciliation compares every member currently listed in the ChatGPT Team workspace against your local `accounts.json` pool and resolves any discrepancy — removing stale seats, fixing misaligned status values, marking exhausted accounts, and flagging ghost members. You can run it on demand from the CLI or API, with a dry-run mode that shows exactly what would change before any account is touched.
+
+AutoTeam-F runs reconciliation automatically at the start of every `cmd_check` invocation, but you can also trigger it independently whenever you suspect drift between the workspace and local state — for example after a network outage, a failed rotation, or a manual change in the ChatGPT admin console.
+
+## Running reconcile
+
+<Steps>
+  <Step title="Live run from the CLI">
+    Run reconciliation immediately, applying all fixes and kicks:
+
+    ```bash
+    uv run autoteam reconcile
+    ```
+
+    The command prints a structured summary of every action taken, grouped by anomaly type.
+  </Step>
+  <Step title="Dry run from the CLI">
+    Preview what reconcile would do without changing any account or workspace state:
+
+    ```bash
+    uv run autoteam reconcile --dry-run
+    ```
+
+    The output shows the same summary structure but no workspace calls are made and `accounts.json` is not modified. Dry-run also simulates the second-pass over-cap logic so the predicted kick list is accurate.
+  </Step>
+  <Step title="Live run via API">
+    Trigger reconciliation from the HTTP API:
+
+    ```bash
+    curl -s -X POST \
+      -H "Authorization: Bearer $API_KEY" \
+      "http://localhost:8787/api/admin/reconcile?dry_run=0" | jq
+    ```
+  </Step>
+  <Step title="Dry run via API">
+    Preview only — no changes applied:
+
+    ```bash
+    curl -s -X POST \
+      -H "Authorization: Bearer $API_KEY" \
+      "http://localhost:8787/api/admin/reconcile?dry_run=1" | jq
+    ```
+  </Step>
+</Steps>
+
+## Anomaly types
+
+Reconcile classifies each workspace member into one of eight branches and handles it accordingly.
+
+### 1. Normal
+
+The member is `active` in the workspace and a valid `auth_file` exists locally. No action taken.
+
+### 2. Orphan (workspace active + local auth_file missing)
+
+The workspace lists the account as an active member, but the corresponding `auth_file` is absent from the local `auths/` directory. Reconcile first attempts to locate a fallback file matching `auths/codex-{email}-team-*.json`. If a team-plan auth file is found, it is linked and the account is kept as `active`.
+
+If no fallback is found, behavior depends on `RECONCILE_KICK_ORPHAN`:
+
+- **`true` (default):** The account is kicked from the workspace and the local record is marked `auth_invalid`. This prevents the seat from being counted as active in future rotation while having no working credentials.
+- **`false`:** The local record is marked `orphan`. The seat is left in place, awaiting manual re-login. Once the operator re-authenticates the account, a subsequent reconcile or sync run will restore `active` status.
+
+### 3. Misaligned (workspace active + local standby)
+
+The workspace shows the account as a member, but the local record says `standby`. This can happen after a crash during rotation or a manual workspace change. Reconcile corrects the local record to `active` and patches the `auth_file` reference. If no auth file can be located, the account is handled as an orphan (branch 2 above).
+
+### 4. Exhausted-unmarked (active locally + quota snapshot shows 100%)
+
+The account is `active` in both the workspace and locally, but the `last_quota` data shows 100% consumption across both the 5-hour and weekly usage windows. Reconcile marks the account `exhausted` and records `quota_exhausted_at` as the current time. The account is **not kicked immediately** — this avoids triggering OpenAI's `token_revoked` rate-limit controls. The normal `rotate` flow removes it during the next cycle.
+
+### 5. Ghost (workspace has member + no local record)
+
+The workspace lists a member that has no entry in `accounts.json` at all. This can happen if an account was manually added to the workspace outside of AutoTeam-F. Behavior depends on `RECONCILE_KICK_GHOST`:
+
+- **`true` (default):** The account is kicked from the workspace.
+- **`false`:** The member is left in place and noted in the result as `ghost_seen`. The `sync_account_states` command can later import it as a local record.
+
+### 6. Invalid statuses in workspace (auth_invalid, exhausted, personal)
+
+If a workspace member's local record carries `auth_invalid`, `exhausted`, or `personal` status, it should not hold a Team seat. Reconcile kicks these accounts from the workspace unconditionally.
+
+### 7. Orphan already marked — skip
+
+If the local record already has `status: orphan` from a previous reconcile pass, the account is skipped. The seat is left in place until the operator manually re-authenticates the account or changes the `RECONCILE_KICK_ORPHAN` setting and re-runs.
+
+### 8. Over-cap (workspace exceeds target seat count)
+
+After processing all individual anomalies, reconcile performs a second pass if the remaining workspace member count still exceeds the configured cap. Excess members are kicked in priority order:
+
+1. `orphan` accounts
+2. `auth_invalid` accounts
+3. `exhausted` accounts
+4. `personal` accounts
+5. `standby` accounts
+6. `active` accounts, sorted by lowest quota first
+
+## Dry-run result structure
+
+Both the CLI and API return a structured dictionary summarising every action (actual or predicted):
+
+| Field | Description |
+|---|---|
+| `kicked` | Accounts kicked due to `auth_invalid`, `exhausted`, or `personal` status. |
+| `orphan_kicked` | Orphan accounts kicked because `RECONCILE_KICK_ORPHAN=true`. |
+| `orphan_marked` | Orphan accounts marked with `status: orphan` because `RECONCILE_KICK_ORPHAN=false`. |
+| `misaligned_fixed` | Accounts corrected from `standby` to `active` (misalignment resolved). |
+| `exhausted_marked` | Accounts newly marked `exhausted` due to quota snapshot. |
+| `ghost_kicked` | Ghost workspace members kicked because `RECONCILE_KICK_GHOST=true`. |
+| `ghost_seen` | Ghost members left in place because `RECONCILE_KICK_GHOST=false`. |
+| `over_cap_kicked` | Accounts removed during the second-pass over-cap reduction. |
+| `flipped_to_active` | Accounts promoted from `pending` or corrected to `active`. |
+
+## Configuration flags
+
+| Variable | Default | Effect |
+|---|---|---|
+| `RECONCILE_KICK_ORPHAN` | `true` | When `true`, workspace members with a missing local `auth_file` are kicked and marked `auth_invalid`. When `false`, they are marked `orphan` and left for manual re-login. |
+| `RECONCILE_KICK_GHOST` | `true` | When `true`, workspace members with no local record at all are kicked. When `false`, they are noted as `ghost_seen` and left for `sync_account_states` to import. |
+
+Set these in `data/.env` (or `.env` outside Docker). Changes take effect on the next reconcile run — no restart required.
+
+## 401 self-diagnosis workflow
+
+If the admin session returns a "Must be part of this workspace" 401 error, you can diagnose and hot-fix without logging out and back in:
+
+<Steps>
+  <Step title="Run the diagnose endpoint">
+    ```bash
+    KEY="$(grep '^API_KEY' .env | cut -d= -f2)"
+    curl -s -H "Authorization: Bearer $KEY" http://localhost:8787/api/admin/diagnose | jq
+    ```
+
+    The response shows the real-time status of four admin API calls so you can pinpoint which one is failing and why.
+  </Step>
+  <Step title="Apply the hot fix">
+    If `diagnose` reveals a stale or mismatched `account_id` in `state.json`, apply the fix without re-authenticating:
+
+    ```bash
+    KEY="$(grep '^API_KEY' .env | cut -d= -f2)"
+    curl -s -X POST -H "Authorization: Bearer $KEY" http://localhost:8787/api/admin/fix-account-id | jq
+    ```
+
+    This re-fetches the correct `account_id` from `/backend-api/accounts` and writes it to `state.json` in place. No logout, no Playwright session.
+  </Step>
+  <Step title="Verify and re-run reconcile">
+    Confirm the fix worked by checking `state.json` and then running reconcile to clear any stale seat state:
+
+    ```bash
+    python -m json.tool state.json
+    uv run autoteam reconcile --dry-run
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  The `fix-account-id` endpoint modifies `state.json` in place. If your `state.json` is volume-mounted in Docker, the fix persists across container restarts. If you are running without a volume mount, the corrected value will be lost on rebuild — see [Docker deployment](/deployment/docker) for volume configuration.
+</Warning>

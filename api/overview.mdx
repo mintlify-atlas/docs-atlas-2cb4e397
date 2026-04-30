@@ -1,0 +1,142 @@
+---
+title: "AutoTeam-F HTTP API overview and authentication"
+description: "Base URL, Bearer token auth, Swagger UI location, response conventions, task polling pattern, and a quick reference table of all endpoint groups."
+---
+
+The AutoTeam-F HTTP API exposes all account-pool management operations as REST endpoints served by a FastAPI application on port 8787. Every `/api/*` path requires a `Bearer` token except for the three setup and auth-check endpoints listed below. Interactive Swagger documentation is available at `http://localhost:8787/docs` the moment the server starts.
+
+## Base URL
+
+```text
+http://localhost:8787
+```
+
+Replace `localhost` with your host address if the service is running remotely.
+
+## Authentication
+
+Pass your API key in every request to `/api/*` using the `Authorization` header:
+
+```text
+Authorization: Bearer <API_KEY>
+```
+
+The key is set in your `.env` file as `API_KEY`. If `API_KEY` is not configured, all endpoints are accessible without a token.
+
+<Note>
+The following three endpoints are **exempt** from authentication and can be called without a token:
+
+- `GET /api/auth/check`
+- `GET /api/setup/status`
+- `POST /api/setup/save`
+</Note>
+
+### Verify your key
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" http://localhost:8787/api/status
+```
+
+A `401 Unauthorized` response means the token is missing or incorrect.
+
+## Response patterns
+
+AutoTeam-F endpoints follow two distinct response patterns depending on whether the operation requires a Playwright browser session.
+
+### Immediate responses
+
+Endpoints that read local state or perform lightweight operations return a result directly with `200 OK`.
+
+```json
+{
+  "accounts": [...],
+  "summary": { "active": 3, "standby": 2, "total": 5 }
+}
+```
+
+### Background tasks (202 Accepted)
+
+Endpoints that drive a Playwright browser (rotate, fill, check, add, cleanup) return `202 Accepted` immediately with a `task_id`. Poll `GET /api/tasks/{task_id}` until `status` is `completed`, `failed`, or `cancelled`.
+
+```json
+{
+  "task_id": "a3f9b2c1d4e0",
+  "command": "rotate",
+  "status": "pending",
+  "created_at": 1714000000.0
+}
+```
+
+Poll for the result:
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/tasks/a3f9b2c1d4e0
+```
+
+<Warning>
+Only one Playwright operation can run at a time. If you submit a second task while one is already running, the server returns **409 Conflict** with a `running_task` object describing the active task. Wait for it to finish before retrying.
+</Warning>
+
+## Swagger UI
+
+```text
+http://localhost:8787/docs
+```
+
+The interactive Swagger UI lets you try every endpoint directly from the browser without writing any curl commands.
+
+## Endpoint groups
+
+<CardGroup cols={2}>
+  <Card title="Accounts" icon="users" href="/api/accounts">
+    List, kick, and delete accounts in the local pool. Includes Team member management.
+  </Card>
+  <Card title="Background tasks" icon="clock" href="/api/tasks">
+    Trigger async Playwright operations: rotate, fill, check, add, and cleanup.
+  </Card>
+  <Card title="Admin" icon="shield" href="/api/admin">
+    Multi-step admin login flow, reconcile, diagnose, and fix-account-id.
+  </Card>
+  <Card title="OAuth import" icon="key" href="/api/oauth">
+    Manual Codex OAuth import flow and main-codex sync endpoints.
+  </Card>
+  <Card title="Sync" icon="arrows-rotate" href="/api/sync">
+    Push auth files to CPA, pull from CPA, and reconcile local account state.
+  </Card>
+</CardGroup>
+
+## Quick reference
+
+| Method | Path | Auth required | Pattern |
+|--------|------|---------------|---------|
+| GET | `/api/auth/check` | No | Immediate |
+| GET | `/api/setup/status` | No | Immediate |
+| POST | `/api/setup/save` | No | Immediate |
+| GET | `/api/status` | Yes | Immediate |
+| GET | `/api/accounts` | Yes | Immediate |
+| GET | `/api/accounts/active` | Yes | Immediate |
+| GET | `/api/accounts/standby` | Yes | Immediate |
+| POST | `/api/accounts/{email}/kick` | Yes | Immediate |
+| DELETE | `/api/accounts/{email}` | Yes | Immediate |
+| GET | `/api/team/members` | Yes | Immediate |
+| POST | `/api/team/members/remove` | Yes | Immediate |
+| POST | `/api/tasks/rotate` | Yes | 202 + task_id |
+| POST | `/api/tasks/fill` | Yes | 202 + task_id |
+| POST | `/api/tasks/check` | Yes | 202 + task_id |
+| POST | `/api/tasks/add` | Yes | 202 + task_id |
+| POST | `/api/tasks/cleanup` | Yes | 202 + task_id |
+| GET | `/api/tasks` | Yes | Immediate |
+| GET | `/api/tasks/{task_id}` | Yes | Immediate |
+| GET | `/api/admin/status` | Yes | Immediate |
+| POST | `/api/admin/login/start` | Yes | Immediate |
+| POST | `/api/admin/reconcile` | Yes | Immediate |
+| GET | `/api/admin/diagnose` | Yes | Immediate |
+| POST | `/api/admin/fix-account-id` | Yes | Immediate |
+| GET | `/api/manual-account/status` | Yes | Immediate |
+| POST | `/api/manual-account/start` | Yes | Immediate |
+| POST | `/api/sync` | Yes | Immediate |
+| POST | `/api/sync/from-cpa` | Yes | Immediate |
+| POST | `/api/sync/accounts` | Yes | Immediate |
+| GET | `/api/cpa/files` | Yes | Immediate |
+| GET | `/api/logs` | Yes | Immediate |

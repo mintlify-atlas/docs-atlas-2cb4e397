@@ -1,0 +1,197 @@
+---
+title: "AutoTeam-F architecture and project structure"
+description: "How AutoTeam-F works internally — rotation flow, account state machine, sync model, OAuth models, and core module responsibilities."
+---
+
+AutoTeam-F is designed to do more than simply provision accounts in bulk. Its core purpose is to maintain a stable set of usable ChatGPT Team seats, keep active accounts supplied with quota, and synchronise authentication credentials to CLIProxyAPI (CPA). This page explains how the internal components interact to meet those goals.
+
+## Overall goals
+
+AutoTeam-F pursues four objectives in every rotation cycle:
+
+1. Keep the total Team seat count at the configured target value.
+2. Ensure active accounts hold usable Codex quota.
+3. Push active authentication files to CPA.
+4. Recover authentication files from CPA when needed.
+
+## Rotation flow
+
+Each rotation pass moves through the following stages in order:
+
+```text
+Sync actual Team state
+        ↓
+Check active account quotas
+        ↓
+Quota exhausted → mark exhausted → remove from Team → standby
+        ↓
+Prefer reusing standby accounts whose quota has recovered
+        ↓
+Create new accounts only when no standby accounts are available
+        ↓
+Sync active auth files to CPA
+```
+
+<Note>
+The rotation target is the **total Team member count**, which includes the owner and any external members that were added manually. Those members count toward the seat target.
+</Note>
+
+## Account state machine
+
+Every account tracked in `accounts.json` moves through a defined set of states:
+
+```text
+             ┌───────────── quota recovered / login success ──────────────┐
+             │                                                             │
+             ↓                                                             │
+pending ──> active ──quota exhausted──> exhausted ──removed from Team──> standby
+             │                                                             │
+             │                                               ┌─ 401/403 probe
+             │                                               ↓
+             │                                        auth_invalid ──reconcile KICK──> (deleted / re-login)
+             │
+             └── reconcile finds local auth_file missing ──> orphan ──manual re-login──> active
+                                                               │
+                                                               └── RECONCILE_KICK_ORPHAN=true ──> KICK
+```
+
+<CardGroup cols={2}>
+  <Card title="active" icon="circle-check">
+    Currently in the Team and considered usable by the local pool.
+  </Card>
+  <Card title="exhausted" icon="circle-xmark">
+    Currently in the Team but quota is depleted; waiting to be removed.
+  </Card>
+  <Card title="standby" icon="circle">
+    Not in the current rotation seats; waiting for quota recovery and reuse.
+  </Card>
+  <Card title="pending" icon="clock">
+    Registration or creation flow has not yet completed.
+  </Card>
+  <Card title="personal" icon="user">
+    Voluntarily left the Team; using personal-plan Codex OAuth. Does not participate in Team rotation.
+  </Card>
+  <Card title="auth_invalid" icon="triangle-exclamation">
+    The `auth_file` token is no longer valid (401/403). Detected by `check --include-standby` or active use; waiting for reconcile KICK or re-login.
+  </Card>
+  <Card title="orphan" icon="question">
+    Workspace still holds a seat, but the local `auth_file` is missing. With `RECONCILE_KICK_ORPHAN=true` (default) the seat is kicked automatically; otherwise the account is marked for manual intervention.
+  </Card>
+</CardGroup>
+
+### Reconcile branches
+
+`_reconcile_team_members` runs at the `cmd_check` entry point and as a standalone `autoteam reconcile` command. It aligns the workspace `/users` reality with the local `accounts.json`.
+
+| Workspace ↔ local state | Action |
+|---|---|
+| `active` + `auth_file` present | Normal — no action |
+| `active` + `auth_file` missing | **Orphan**: try `auths/codex-{email}-team-*.json` fallback; if not found, KICK or mark `orphan` per `RECONCILE_KICK_ORPHAN` |
+| `active` + `last_quota` 5h/weekly both 100% | **Exhausted-not-kicked**: mark `exhausted` + set `quota_exhausted_at=now`; **do not kick immediately** (avoids `token_revoked` rate limiting) |
+| `active` ↔ `pending` | Promote to `active` |
+| `active` ↔ `standby` | **Misaligned**: restore `active` + repair `auth_file` |
+| `active` ↔ `exhausted` / `personal` / `auth_invalid` | KICK |
+| `active` ↔ `orphan` | Already marked — skip |
+| `active` ↔ no local record | **Ghost**: KICK or leave for `sync_account_states` per `RECONCILE_KICK_GHOST` |
+
+## Sync model
+
+There are three distinct synchronisation operations, each with a different direction and purpose:
+
+| Operation | Direction | Purpose |
+|---|---|---|
+| Sync accounts | Team / `auths/` → `accounts.json` | Repair the local account pool records |
+| Sync CPA | Local active → CPA | Upload only active auth files to CPA |
+| Pull CPA | CPA → local | Reverse-import or recover auth files from CPA |
+
+**Pull CPA behaviour:**
+- Deduplicates by account — CPA and local each keep only one copy.
+- Rewrites file names to match the local naming convention.
+- Compares `last_refresh` / `expired` to avoid overwriting a fresher local token with an older CPA version.
+- Newly imported accounts default to `standby` status.
+
+## OAuth import model
+
+Manual OAuth import supports two callback modes.
+
+<Tabs>
+  <Tab title="Auto callback (localhost:1455)">
+    The system starts a local listener at:
+
+    ```text
+    http://localhost:1455/auth/callback
+    ```
+
+    When the browser and AutoTeam-F run on the same machine, OpenAI redirects back to this address and authentication completes automatically without any manual step.
+  </Tab>
+  <Tab title="Manual callback (paste URL)">
+    When the browser is not on the same machine, or `localhost:1455` is unreachable:
+
+    1. The user completes the OpenAI login in their browser.
+    2. The user copies the final redirect URL and pastes it into AutoTeam-F.
+    3. AutoTeam-F extracts the `code` and `state` parameters and completes the token exchange.
+  </Tab>
+</Tabs>
+
+## Core modules
+
+| Module | File | Responsibility |
+|---|---|---|
+| CLI entry and core rotation logic | `manager.py` | Command parsing, rotation orchestration, reconcile, fill, cleanup |
+| HTTP API, auth, background tasks, auto-inspection | `api.py` | FastAPI server, background task queue, periodic quota check |
+| Local account pool persistence | `accounts.py` | Read/write `accounts.json`, status constants |
+| ChatGPT internal API via browser context | `chatgpt_api.py` | Playwright-based Team management (invite, kick, member list) |
+| Codex OAuth, refresh, quota check | `codex_auth.py` | OAuth flow, token refresh, `wham/usage` quota probing |
+| Auto-registration flow | `invite.py` | Invite-based and direct registration via Playwright |
+| Mail provider shim | `cloudmail.py` | Compatibility shim; delegates to `mail/` package per `MAIL_PROVIDER` |
+| CPA bidirectional sync | `cpa_sync.py` | Upload active auths to CPA; pull and deduplicate from CPA |
+| Manual OAuth import | `manual_account.py` | Auto-callback listener and manual URL paste flow |
+
+## Project directory structure
+
+```text
+autoteam/
+├── docs/                       # Documentation
+├── src/autoteam/
+│   ├── manager.py              # CLI entry point
+│   ├── api.py                  # HTTP API + background tasks + auto-inspection
+│   ├── setup_wizard.py         # First-run configuration wizard
+│   ├── admin_state.py          # Admin login state (state.json)
+│   ├── config.py               # Configuration loading
+│   ├── accounts.py             # Account pool persistence
+│   ├── account_ops.py          # Delete / cleanup / reconcile operations
+│   ├── chatgpt_api.py          # ChatGPT Team internal API calls
+│   ├── cloudmail.py            # Mail provider shim
+│   ├── codex_auth.py           # Codex OAuth and token management
+│   ├── cpa_sync.py             # CPA bidirectional sync
+│   ├── manual_account.py       # Manual OAuth import
+│   ├── invite.py               # Auto-registration flow
+│   └── web/dist/               # Frontend build output
+└── web/src/components/         # Dashboard / sync center / OAuth login / task history pages
+```
+
+## Frontend
+
+The web panel is a Vue 3 application built from `web/src/components/`. It is split into one component per dashboard section:
+
+- Dashboard
+- Team members
+- Account pool operations
+- Sync center
+- OAuth login
+- Task history
+- Logs
+- Settings
+
+### Frontend development
+
+```bash
+cd web
+npm install
+npm run dev
+npm run build
+```
+
+<Tip>
+The production build output is served by the FastAPI backend from `web/dist/`. Running `npm run build` is required before the web panel is available through `uv run autoteam api`.
+</Tip>

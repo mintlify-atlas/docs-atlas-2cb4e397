@@ -1,0 +1,143 @@
+---
+title: "Sync and recover Codex auth files with CLIProxyAPI"
+description: "Keep Codex CLI credentials fresh by pushing active auth files to CLIProxyAPI, pulling them back for disaster recovery, or repairing the local account pool."
+---
+
+CPA sync keeps the auth files stored in CLIProxyAPI (CPA) consistent with the accounts managed by AutoTeam-F. Codex CLI clients read credentials from CPA at request time, so a stale or missing auth file means failed API calls. AutoTeam-F provides three distinct sync operations — each with a different direction and purpose — so you can push fresh tokens, recover from data loss, or repair a drifted account pool without disrupting running clients.
+
+## Three sync operations
+
+<Tabs>
+  <Tab title="Sync to CPA">
+    **Direction:** local active accounts → CPA
+
+    Uploads the auth file of every account with status `active` or `personal` to CPA. CPA files belonging to managed accounts that are no longer in either state (e.g. they moved to `standby` or `exhausted`) are deleted from CPA so stale credentials do not serve traffic.
+
+    ```bash
+    # CLI
+    uv run autoteam sync
+
+    # API
+    curl -X POST \
+      -H "Authorization: Bearer KEY" \
+      http://localhost:8787/api/sync
+    ```
+
+    This operation runs automatically at the end of every `rotate` and `fill` cycle. Trigger it manually after a batch delete or after importing accounts via OAuth.
+  </Tab>
+  <Tab title="Pull from CPA">
+    **Direction:** CPA → local
+
+    Downloads all `codex-*.json` files from CPA, cleans up local duplicates, renames files to the canonical local convention, and registers any previously-unknown accounts into `accounts.json` as `standby`.
+
+    ```bash
+    # CLI
+    uv run autoteam pull-cpa
+
+    # API
+    curl -X POST \
+      -H "Authorization: Bearer KEY" \
+      http://localhost:8787/api/sync/from-cpa
+    ```
+
+    Use this when setting up AutoTeam-F on a new server, after restoring from a backup, or when a CPA instance holds auth files that were never in the local database.
+  </Tab>
+  <Tab title="Account sync">
+    **Direction:** Team workspace + `auths/` directory → `accounts.json`
+
+    Reconciles the local account pool against the live Team member list and the `auths/` directory. It promotes `standby` or `pending` accounts that are actually present in the workspace to `active`, discovers auth files for accounts that have no record in `accounts.json`, and adds them as `standby`.
+
+    ```bash
+    # API only (no dedicated CLI command; also runs as part of cmd_check)
+    curl -X POST \
+      -H "Authorization: Bearer KEY" \
+      http://localhost:8787/api/sync/accounts
+    ```
+  </Tab>
+</Tabs>
+
+## Deduplication logic
+
+All three sync operations deduplicate auth files to ensure exactly one canonical file exists per account identity. The deduplication algorithm works as follows:
+
+1. Auth files are grouped by the tuple `(email, account_id)`.
+2. Within each group, the "winner" is the file with the highest composite score:
+   - Canonical file name match (the expected `codex-{email}-{plan_type}-{hash}.json` pattern scores higher than legacy or renamed files).
+   - Most recent `last_refresh` timestamp.
+   - Latest `expired` timestamp.
+   - Longest `refresh_token` string (a longer token generally indicates a newer OAuth grant).
+3. The winner is written to its canonical path. All other files in the group are deleted locally and/or removed from CPA.
+
+**Token freshness check:** when pulling from CPA, if the local file for the same identity has a higher score than the CPA copy, the local file is kept and the CPA copy is not written. This prevents an old CPA backup from overwriting a fresher locally-refreshed token.
+
+## Naming convention
+
+Every auth file follows the pattern:
+
+```
+codex-{email}-{plan_type}-{hash}.json
+```
+
+| Segment | Value |
+|---|---|
+| `email` | Full email address of the account |
+| `plan_type` | `team`, `plus`, `free`, or `unknown` — parsed from the `id_token` JWT claims |
+| `hash` | First 8 characters of the MD5 hash of the `account_id` |
+
+The main admin account uses a different pattern: `codex-main-{suffix}.json`.
+
+**Example:**
+
+```
+codex-alice@example.com-team-3f8a1c2b.json
+```
+
+## Auth file JSON format
+
+Each auth file contains the following fields:
+
+```json
+{
+  "type": "codex",
+  "id_token": "<JWT>",
+  "access_token": "<bearer token for Codex API>",
+  "refresh_token": "<long-lived refresh token>",
+  "account_id": "<OpenAI account UUID>",
+  "email": "alice@example.com",
+  "expired": "2025-05-01T12:00:00Z",
+  "last_refresh": "2025-04-30T08:00:00Z"
+}
+```
+
+`access_token` expires after approximately 1 hour. AutoTeam-F automatically calls the token refresh endpoint when a 401 response is detected during quota checks, then rewrites the file in place and re-uploads it to CPA.
+
+## How pulled accounts are imported as standby
+
+When `pull-cpa` downloads a file whose email address does not exist in `accounts.json`, it creates a new record:
+
+```json
+{
+  "email": "alice@example.com",
+  "password": "",
+  "cloudmail_account_id": null,
+  "status": "standby",
+  "auth_file": "/path/to/auths/codex-alice@example.com-free-3f8a1c2b.json",
+  "quota_exhausted_at": null,
+  "quota_resets_at": null,
+  "created_at": 1746000000.0,
+  "last_active_at": null
+}
+```
+
+The account starts in `standby` (conservative import). The next `rotate` or `fill` run will evaluate whether its quota has recovered and promote it to `active` if appropriate.
+
+<Tip>
+Use `pull-cpa` as a disaster recovery tool. If your local `accounts.json` and `auths/` directory are lost (e.g. after a disk failure or a misconfigured Docker volume), running `pull-cpa` against an intact CPA instance restores all auth files and rebuilds the account pool in a single step — no re-registration required.
+</Tip>
+
+## Related pages
+
+- [Rotation](/features/rotation) — rotation automatically calls sync-to-CPA at the end of each run
+- [Free accounts](/features/free-accounts) — Personal account auth files are also synced to CPA
+- [Architecture](/reference/architecture) — CPA sync module (`cpa_sync.py`) overview
+- [API — Sync](/api/sync) — full endpoint reference

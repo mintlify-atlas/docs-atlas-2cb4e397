@@ -1,0 +1,92 @@
+---
+title: "Sync and CPA file API endpoints for AutoTeam-F"
+description: "Push active Codex auth files to CPA, pull CPA files back to local with deduplication and token freshness checks, and list CPA file contents."
+---
+
+The sync endpoints manage the bidirectional flow of Codex authentication files between the local `auths/` directory and CLIProxyAPI (CPA). Three distinct sync operations cover different directions and purposes. All endpoints require `Authorization: Bearer <API_KEY>`.
+
+## POST /api/sync
+
+Push all active accounts' Codex auth files from the local `auths/` directory to CPA. Only accounts with status `active` are included — standby, exhausted, and personal accounts are excluded.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/sync
+```
+
+Use this after running a rotation or any operation that adds new active accounts, to ensure CPA has fresh credentials.
+
+---
+
+## POST /api/sync/from-cpa
+
+Pull all `codex-*.json` files from CPA to the local `auths/` directory, with deduplication and token freshness checks.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/sync/from-cpa
+```
+
+**What this does:**
+
+1. Downloads all `codex-*.json` files from CPA
+2. For each account, compares `last_refresh` and `expired` fields — only overwrites the local file if the CPA version is newer
+3. Deletes duplicate files for the same account on both CPA and local, keeping only the freshest copy
+4. Renames files to the local `codex-{email}-{plan_type}-{hash}.json` convention
+5. Adds newly discovered accounts to `accounts.json` with status `standby`
+
+**Log fields to watch:**
+
+| Field | Meaning |
+|-------|---------|
+| `local_kept_newer` | Local file was newer; CPA copy not used |
+| `cpa_duplicates_deleted` | Duplicate files removed from CPA |
+| `local_duplicates_deleted` | Duplicate files removed from local `auths/` |
+
+<Tip>
+Use `pull-cpa` after setting up a new server or recovering from a data loss — it rebuilds the local pool from whatever CPA has.
+</Tip>
+
+---
+
+## POST /api/sync/accounts
+
+Reconcile the local `accounts.json` against the actual Team workspace membership and the `auths/` directory. Useful for repairing the local pool after manual changes or after pulling from CPA.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/sync/accounts
+```
+
+**What this does:**
+
+- Reads actual Team members from the workspace API
+- Reads auth files present in `auths/`
+- Updates `accounts.json` to reflect the real state (adds missing accounts, updates statuses)
+
+This is the "reconcile from observed state" operation. For the deeper reconcile that also kicks anomalous members, use [`POST /api/admin/reconcile`](/api/admin#post-apiadminreconcile).
+
+---
+
+## GET /api/cpa/files
+
+List the Codex auth files currently stored in CPA.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/cpa/files
+```
+
+<ResponseField name="files" type="array">
+  List of file names in CPA, e.g. `codex-user@example.com-team-abc123.json`
+</ResponseField>
+
+---
+
+## Sync direction summary
+
+| Operation | Direction | Command | Use when |
+|-----------|-----------|---------|----------|
+| Push to CPA | local active → CPA | `autoteam sync` / `POST /api/sync` | After rotation, to refresh CPA credentials |
+| Pull from CPA | CPA → local | `autoteam pull-cpa` / `POST /api/sync/from-cpa` | New server setup, disaster recovery |
+| Account sync | Team + auths/ → accounts.json | `POST /api/sync/accounts` | Local pool is out of sync with reality |

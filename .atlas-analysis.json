@@ -1,0 +1,138 @@
+{
+  "projectType": "saas",
+  "projectName": "AutoTeam-F",
+  "projectDescription": "A ChatGPT Team account rotation and Codex authentication management tool with bulk free-account generation, a web dashboard, and CPA sync — enhanced fork of cnitlrt/AutoTeam.",
+  "theme": "palm",
+  "primaryColor": "#94cb04",
+  "lightColor": "#545454",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "deployment/docker"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/env-reference",
+              "configuration/mail-providers",
+              "configuration/admin-login"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/rotation",
+              "features/free-accounts",
+              "features/oauth-import",
+              "features/cpa-sync",
+              "features/web-dashboard"
+            ]
+          },
+          {
+            "group": "Operations",
+            "pages": [
+              "operations/account-states",
+              "operations/reconcile",
+              "operations/troubleshooting"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/architecture",
+              "reference/cli-commands",
+              "reference/changelog"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api/overview"
+            ]
+          },
+          {
+            "group": "Endpoints",
+            "pages": [
+              "api/accounts",
+              "api/tasks",
+              "api/admin",
+              "api/oauth",
+              "api/sync"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Intelligent Team seat rotation with automatic quota checking",
+    "Bulk free Personal account generation (invite → leave workspace → Personal OAuth)",
+    "Dual mail provider support (cf_temp_email / maillab) with protocol mismatch detection",
+    "CPA (CLIProxyAPI) bidirectional sync for Codex auth files",
+    "Web dashboard with real-time logs, task history, and OAuth import",
+    "Soft-stop task cancellation and structured failure classification",
+    "Self-diagnostics via /api/admin/diagnose + /api/admin/fix-account-id",
+    "Account reconciliation detecting orphan, ghost, misaligned, and exhausted accounts",
+    "Docker deployment with persistent data volume",
+    "Automatic inspection every 5 minutes with configurable thresholds"
+  ],
+  "publicApiSurface": [
+    "GET /api/status",
+    "GET /api/accounts",
+    "GET /api/accounts/active",
+    "GET /api/accounts/standby",
+    "POST /api/tasks/rotate",
+    "POST /api/tasks/fill",
+    "POST /api/tasks/check",
+    "POST /api/tasks/add",
+    "POST /api/tasks/cleanup",
+    "GET /api/tasks",
+    "GET /api/tasks/{task_id}",
+    "POST /api/sync",
+    "POST /api/sync/from-cpa",
+    "POST /api/sync/accounts",
+    "POST /api/accounts/{email}/kick",
+    "DELETE /api/accounts/{email}",
+    "GET /api/team/members",
+    "POST /api/team/members/remove",
+    "POST /api/admin/reconcile",
+    "POST /api/admin/login/start",
+    "POST /api/admin/login/password",
+    "POST /api/admin/login/code",
+    "POST /api/admin/login/workspace",
+    "POST /api/admin/logout",
+    "GET /api/manual-account/status",
+    "POST /api/manual-account/start",
+    "POST /api/manual-account/callback",
+    "POST /api/main-codex/start",
+    "GET /api/logs",
+    "GET /api/config/auto-check",
+    "PUT /api/config/auto-check",
+    "autoteam api",
+    "autoteam rotate [N]",
+    "autoteam fill [N]",
+    "autoteam cleanup [N]",
+    "autoteam status",
+    "autoteam check [--include-standby]",
+    "autoteam add",
+    "autoteam manual-add",
+    "autoteam sync",
+    "autoteam pull-cpa",
+    "autoteam admin-login",
+    "autoteam reconcile [--dry-run]"
+  ]
+}

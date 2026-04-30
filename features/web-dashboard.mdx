@@ -1,0 +1,84 @@
+---
+title: "AutoTeam-F web dashboard and management UI overview"
+description: "A Vue 3 front-end served by FastAPI on port 8787, giving you one place to manage accounts, run sync, import via OAuth, and watch real-time logs."
+---
+
+The AutoTeam-F web dashboard is a Vue 3 front-end bundled with the FastAPI server. Start it with `uv run autoteam api` and open `http://localhost:8787` in your browser. Every request from the dashboard to the API is authenticated with the `API_KEY` you configured during setup — pass it as a `Bearer` token or enter it in the login prompt on the home page.
+
+<Note>
+Most operations in the dashboard are disabled until admin login is complete. Admin login (in the **Settings** page) establishes the ChatGPT Team session that all Playwright-based operations depend on. Without it, buttons for rotate, fill, check, kick, and OAuth will show an error or be grayed out.
+</Note>
+
+## Dashboard pages
+
+<CardGroup cols={2}>
+  <Card title="Dashboard" icon="chart-bar" href="/features/web-dashboard">
+    The home screen shows a real-time account statistics summary (active, standby, exhausted, personal counts) and a full status table listing every account with its email, status, 5-hour quota remaining, weekly quota remaining, and quota reset times. From the table you can log a single account in or out, kick it from the Team, or delete it. **Batch delete** lets you multi-select any number of accounts and execute kick + email deletion + CPA sync in a single action, leaving no orphaned records behind.
+  </Card>
+  <Card title="Team Members" icon="users" href="/features/web-dashboard">
+    Displays the raw member list pulled directly from the ChatGPT Team workspace API, including external members who were not added by AutoTeam-F. Use this page to verify that the workspace headcount matches expectations and to identify ghost or misaligned members before running reconcile.
+  </Card>
+  <Card title="Account Pool" icon="database" href="/features/rotation">
+    Exposes all account pool operations in one place: **Rotate** (run intelligent rotation to a target headcount), **Check** (query quotas for all active accounts), **Fill** (add accounts until the target is reached), **Add** (register a single new account), **Generate Free Accounts** (run the free Personal account pipeline), and **Cleanup** (remove excess Team members down to a target). Each action launches a background task visible in Task History.
+  </Card>
+  <Card title="Sync Center" icon="arrows-rotate" href="/features/cpa-sync">
+    Provides one-click access to all three sync directions: **Sync Accounts** (reconcile Team workspace and `auths/` into `accounts.json`), **Sync CPA** (push active auth files to CLIProxyAPI), and **Pull CPA** (download auth files from CPA and import unknown accounts as standby). Progress and results appear in the real-time log viewer.
+  </Card>
+  <Card title="OAuth Login" icon="key" href="/features/oauth-import">
+    Generates a Codex OAuth authorization URL and manages the callback flow. Click **Generate Auth Link** to create a new PKCE flow. If the auto-callback listener starts successfully on `localhost:1455`, any successful OpenAI login from the same machine completes automatically. Otherwise, paste the full redirect URL into the **Callback URL** field to complete the import manually.
+  </Card>
+  <Card title="Task History" icon="list-check" href="/features/web-dashboard">
+    Lists every background task (rotate, fill, check, add, sync, etc.) with its status (`running`, `completed`, `failed`, `stopped`) and a timestamp. For tasks that are still running, a **Stop** button triggers a soft-stop: the current account operation finishes (up to ~2 minutes) before the task exits cleanly. Completed tasks show a summary of accounts added, kicked, synced, or skipped.
+  </Card>
+  <Card title="Logs" icon="file-lines" href="/features/web-dashboard">
+    A real-time log viewer that streams server-side log output via a WebSocket or long-poll connection. Log lines are color-coded by level (DEBUG, INFO, WARNING, ERROR). The viewer auto-scrolls to new output and supports filtering by log level. Use this page to watch a rotation or fill run step by step, or to diagnose why an OAuth flow failed.
+  </Card>
+  <Card title="Settings" icon="gear" href="/configuration/admin-login">
+    Three configuration sections in one place: **Admin Login** — enter the admin email and complete the ChatGPT Team login flow interactively (password or one-time code), then select the correct workspace; **Main Codex Sync** — re-run the Codex OAuth flow for the main account and push the result to CPA; **Inspection Config** — set `AUTO_CHECK_INTERVAL` and `AUTO_CHECK_THRESHOLD` without editing `.env` and restarting.
+  </Card>
+</CardGroup>
+
+## Batch delete
+
+Batch delete is available from the main Dashboard page. To use it:
+
+1. Check the boxes next to one or more accounts in the status table.
+2. Click **Batch Delete**.
+3. AutoTeam-F performs the following steps for each selected account in sequence:
+   - Kicks the account from the ChatGPT Team workspace (if it is currently a member).
+   - Deletes the temporary email inbox from the mail provider.
+   - Removes the account record from `accounts.json`.
+4. After all selected accounts are processed, a single `sync_to_cpa` call removes their auth files from CPA.
+
+This ensures no orphaned workspace members, dangling email inboxes, or stale CPA entries remain after a bulk cleanup.
+
+## Real-time log viewer
+
+The Logs page connects to the server's log stream and renders new lines as they arrive. Each line includes:
+
+- **Timestamp** — server-local time of the log event.
+- **Level** — DEBUG (gray), INFO (white), WARNING (yellow), ERROR (red).
+- **Logger name** — the module that emitted the line (e.g. `autoteam.manager`, `autoteam.cpa_sync`).
+- **Message** — the log content, including account emails, status transitions, and API response codes.
+
+The viewer does not buffer historical logs — it only shows output that arrives after the page is opened. To review older logs, check the log file on disk or increase the scroll buffer in your browser.
+
+## Task history and soft-stop
+
+Every operation triggered from the dashboard (or via the API) creates a background task entry. The **Task History** page polls for updates and shows live status. For tasks that support interruption:
+
+- Click **Stop** to send a soft-stop signal.
+- The currently-running account operation (registration, Playwright login, etc.) completes normally — it is not killed mid-way.
+- Once the operation finishes, the task exits and its status changes to `stopped`.
+- Accounts that were fully completed before the stop are saved; the partially-in-progress account is not.
+
+This design prevents half-registered accounts (with an email inbox but no ChatGPT account) from being left behind.
+
+## Related pages
+
+- [Rotation](/features/rotation) — trigger and configure intelligent rotation
+- [Free accounts](/features/free-accounts) — bulk Personal account generation
+- [OAuth import](/features/oauth-import) — manual OAuth import flow
+- [CPA sync](/features/cpa-sync) — sync center operations in detail
+- [Admin login](/configuration/admin-login) — complete the required admin login before other operations
+- [Docker deployment](/deployment/docker) — running the dashboard in a container

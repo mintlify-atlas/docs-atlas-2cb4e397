@@ -1,0 +1,95 @@
+---
+title: "Import existing accounts via Codex OAuth in AutoTeam-F"
+description: "Add existing OpenAI accounts by completing a Codex OAuth flow in your browser, using an automatic localhost:1455 callback or manual URL paste as fallback."
+---
+
+Manual OAuth import lets you bring any existing OpenAI account — one you already own but did not register through AutoTeam-F's automated pipeline — into the account pool. Rather than asking for your password directly, the flow generates a standard Codex OAuth authorization URL. You complete the login in your own browser, and the resulting auth token is captured automatically (or pasted manually) to produce a `codex-{email}-{plan_type}-{hash}.json` auth file compatible with CLIProxyAPI.
+
+## Callback modes
+
+AutoTeam-F supports two ways to receive the OAuth callback after you complete the login:
+
+**Auto callback (localhost:1455)** — When AutoTeam-F and your browser run on the same machine, the server starts a lightweight HTTP listener on `http://localhost:1455/auth/callback`. After you approve access in the browser, OpenAI redirects to this address and the token exchange happens automatically. The listener is torn down immediately after the callback is received.
+
+**Manual callback (paste URL)** — When your browser is on a different machine from AutoTeam-F (common with remote VPS deployments), the redirect to `localhost:1455` never reaches the server. In this case, copy the full callback URL from your browser's address bar after the redirect and paste it into the web dashboard or CLI prompt. AutoTeam-F extracts the `code` and `state` parameters and completes the token exchange.
+
+## Web dashboard flow
+
+<Steps>
+  <Step title="Open the OAuth Login page">
+    Navigate to `http://localhost:8787` and select **OAuth Login** from the sidebar.
+  </Step>
+  <Step title="Click Generate Auth Link">
+    Click the **Generate Auth Link** button. AutoTeam-F creates a PKCE code challenge and state token, then displays the resulting authorization URL. If `localhost:1455` is available, the auto-callback listener is started immediately.
+  </Step>
+  <Step title="Open the link in your browser">
+    Copy the authorization URL and open it in any browser where you are signed in (or can sign in) to the OpenAI account you want to import.
+  </Step>
+  <Step title="Complete the OpenAI login">
+    Sign in with the target account's email and password (or one-time code). When prompted to authorize access for the Codex client application, click **Allow** / **Continue**.
+  </Step>
+  <Step title="Receive the callback">
+    **Auto:** If AutoTeam-F and your browser share the same machine, the redirect to `localhost:1455` is intercepted automatically. The dashboard updates to show the import as completed.
+
+    **Manual:** If the redirect fails (browser on a different host, or the auto-listener could not bind port 1455), copy the full URL from your browser's address bar — it will look like `http://localhost:1455/auth/callback?code=...&state=...` — and paste it into the **Callback URL** field in the dashboard, then click **Submit**.
+  </Step>
+</Steps>
+
+## CLI alternative
+
+```bash
+uv run autoteam manual-add
+```
+
+The CLI flow presents the same authorization URL as a clickable link and then waits for either an automatic redirect or a pasted callback URL. Use this when you prefer to stay in the terminal or when the web dashboard is not running.
+
+## When to use each callback mode
+
+| Situation | Recommended mode |
+|---|---|
+| AutoTeam-F and browser are on the same machine | Auto (localhost:1455) — no extra steps |
+| AutoTeam-F is on a remote VPS, browser is local | Manual paste — copy the redirect URL from your browser |
+| Port 1455 is blocked by a firewall | Manual paste |
+| Running inside Docker with no host-network mode | Manual paste |
+
+## API endpoints
+
+The OAuth import flow is backed by three API endpoints you can call directly if you need to automate the process:
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/api/manual-account/start` | `POST` | Generate a new auth URL and start the callback listener |
+| `/api/manual-account/status` | `GET` | Poll for the current flow status (`pending_callback`, `completed`, `error`) |
+| `/api/manual-account/callback` | `POST` | Submit a callback URL manually (replaces pasting in the dashboard) |
+
+The `/api/manual-account/status` response includes these key fields:
+
+| Field | Description |
+|---|---|
+| `status` | Current flow state: `idle`, `pending_callback`, `completed`, or `error` |
+| `auth_url` | The Codex OAuth authorization URL to open in the browser |
+| `callback_received` | `true` once a callback (auto or manual) has been received |
+| `callback_source` | `"auto"` if the callback came from the localhost listener; `"manual"` if it was pasted |
+| `auto_callback_available` | `true` if the local listener on `localhost:1455` started successfully |
+
+See [API — OAuth](/api/oauth) for full request and response schemas.
+
+<Note>
+If you are running AutoTeam-F behind a proxy (configured via `PLAYWRIGHT_PROXY_URL`), add `localhost` and `127.0.0.1` to `PLAYWRIGHT_PROXY_BYPASS`. Without this, the Playwright browser may route the OAuth callback redirect through the proxy, which means the request never reaches the local listener on port 1455.
+
+```dotenv
+PLAYWRIGHT_PROXY_URL=socks5://your-proxy:1080
+PLAYWRIGHT_PROXY_BYPASS=localhost,127.0.0.1
+```
+</Note>
+
+## After import
+
+Once the OAuth flow completes successfully:
+
+- An auth file is written to `auths/codex-{email}-{plan_type}-{hash}.json`.
+- The account is added (or updated) in `accounts.json`.
+- Accounts with `plan_type=team` are set to `active`; all others default to `standby`.
+- `sync_to_cpa()` runs automatically to push the new auth file to CLIProxyAPI.
+
+See [CPA sync](/features/cpa-sync) for details on how auth files are uploaded and deduplicated.

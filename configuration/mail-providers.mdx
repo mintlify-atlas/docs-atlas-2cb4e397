@@ -1,0 +1,161 @@
+---
+title: 'Configure your temporary email provider'
+description: 'Set up a temporary-email backend for AutoTeam-F: cf_temp_email or maillab configuration, protocol mismatch detection, and migration from cnitlrt/AutoTeam.'
+---
+
+AutoTeam-F needs a temporary-email service to automate the ChatGPT Team account registration flow. Each new account requires a fresh inbox to receive the verification code from OpenAI and the workspace invitation email, so a self-hosted temporary-email backend is required — public disposable-email services are blocked by OpenAI's domain filters.
+
+Two backends are supported. Select your provider with the `MAIL_PROVIDER` environment variable in `.env`, then fill in the corresponding credentials. The internal `CloudMailClient` factory automatically routes all mail operations to the correct backend at runtime; no code changes are needed when switching.
+
+<Note>
+  `cf_temp_email` is the recommended provider. It runs as a Cloudflare Worker with zero infrastructure overhead, has the widest community test coverage, and its domain pool generally avoids OpenAI's domain blocklist. Use `maillab` only if you have already deployed it.
+</Note>
+
+## Provider comparison
+
+| | `cf_temp_email` | `maillab` |
+|---|---|---|
+| Upstream project | `dreamhunter2333/cloudflare_temp_email` | `maillab/cloud-mail` |
+| Infrastructure | Cloudflare Workers + D1 | Node.js / Cloudflare Workers |
+| Auth mechanism | Admin password header (`x-admin-auth`) | JWT via `POST /login` |
+| Domain config key | `CLOUDMAIL_DOMAIN` | `MAILLAB_DOMAIN` (falls back to `CLOUDMAIL_DOMAIN`) |
+| Recommendation | Preferred | Compatible option |
+
+## Setup
+
+<Tabs>
+  <Tab title="cf_temp_email">
+    `cf_temp_email` is backed by the [dreamhunter2333/cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email) project, which deploys as a Cloudflare Worker with a D1 database for inbox storage.
+
+    **Deploy the upstream project**
+
+    Follow the upstream README to deploy the worker to your Cloudflare account. Key outputs you will need:
+
+    - The worker URL (e.g. `https://mail-worker.your-subdomain.workers.dev`) — this becomes `CLOUDMAIL_BASE_URL`.
+    - The admin password you set in the worker's environment — this becomes `CLOUDMAIL_PASSWORD`.
+    - The domain you configured for inboxes (must be a domain you control and have pointed at the worker) — this becomes `CLOUDMAIL_DOMAIN`.
+
+    **Configure AutoTeam-F**
+
+    Add the following to your `.env`:
+
+    ```dotenv
+    MAIL_PROVIDER=cf_temp_email
+
+    CLOUDMAIL_BASE_URL=https://mail-worker.your-subdomain.workers.dev/api
+    CLOUDMAIL_PASSWORD=your_admin_password
+    CLOUDMAIL_DOMAIN=@mail.example.com
+    ```
+
+    `MAIL_PROVIDER=cf_temp_email` is the default, so you can also omit that line entirely.
+
+    **How it works**
+
+    AutoTeam-F authenticates using the `x-admin-auth: {CLOUDMAIL_PASSWORD}` header. Account and mail operations use the `/admin/*` API routes:
+
+    - Create inbox: `POST /admin/new_address`
+    - List inboxes: `GET /admin/address`
+    - Delete inbox: `DELETE /admin/delete_address/{id}`
+    - List mail: `GET /admin/mails?address={email}`
+    - Clear inbox: `DELETE /admin/clear_inbox/{email}`
+  </Tab>
+  <Tab title="maillab">
+    `maillab` is backed by the [maillab/cloud-mail](https://github.com/maillab/cloud-mail) project. It uses a JWT-based session model: AutoTeam-F logs in with a primary admin account and manages temporary inboxes under that account.
+
+    **Deploy the upstream project**
+
+    Follow the upstream README to deploy `maillab/cloud-mail`. Key outputs you will need:
+
+    - The API base URL (e.g. `https://maillab.example.com`) — this becomes `MAILLAB_API_URL`.
+    - The email address and password of the admin account you created — these become `MAILLAB_USERNAME` and `MAILLAB_PASSWORD`.
+    - The domain configured for inboxes — this becomes `MAILLAB_DOMAIN`.
+
+    **Configure AutoTeam-F**
+
+    Add the following to your `.env`:
+
+    ```dotenv
+    MAIL_PROVIDER=maillab
+
+    MAILLAB_API_URL=https://maillab.example.com
+    MAILLAB_USERNAME=admin@example.com
+    MAILLAB_PASSWORD=your_password
+    MAILLAB_DOMAIN=@mail.example.com
+    ```
+
+    **How it works**
+
+    On the first operation AutoTeam-F calls `POST /login` with `{email, password}` and caches the returned JWT. Subsequent requests include `Authorization: {token}` (bare JWT, no `Bearer` prefix, as required by maillab's security middleware). Account operations use:
+
+    - Create inbox: `POST /account/add` with `{email}` (full address)
+    - List inboxes: `GET /account/list` (paginated, 30 per page)
+    - Delete inbox: `DELETE /account/delete?accountId={id}`
+    - List mail: `GET /email/list?accountId={id}&type=0&size={n}`
+    - Delete mail: `DELETE /email/delete?emailIds={id1,id2,...}`
+
+    If `MAILLAB_DOMAIN` is not set, AutoTeam-F falls back to `CLOUDMAIL_DOMAIN`, so existing deployments that share the domain variable do not need to duplicate it.
+  </Tab>
+</Tabs>
+
+## Protocol mismatch detection
+
+A common configuration error — particularly for users migrating from `cnitlrt/AutoTeam` — is pointing the wrong env vars at the wrong server. AutoTeam-F detects this in two ways.
+
+**Fingerprint probe at startup** — Before the full login check, `setup_wizard._sniff_provider_mismatch` fetches two probe endpoints from the configured base URL:
+
+- `/admin/address` — exists on `cf_temp_email` (responds 200/401/403); returns 404 on `maillab`.
+- `/login` — exists on `maillab` (responds with any non-404 code); returns 404 on `cf_temp_email`.
+
+If the probe results contradict the configured `MAIL_PROVIDER`, a warning is emitted before startup continues.
+
+**In-band response sniffing** — Both client implementations check the structure of API responses during login and account creation:
+
+- `CfTempEmailClient.login()` raises an error if the `/admin/address` response contains `code`/`data` fields instead of the expected `results` array (the maillab response shape).
+- `CfTempEmailClient.create_temp_email()` raises an error if the creation response contains a maillab-style `{code, message}` error body.
+- `MaillabClient._parse_response()` raises an error if any maillab route returns HTTP 404 (indicating a `cf_temp_email` server is at that URL).
+
+<Warning>
+  If you see the following sequence in your logs, your `CLOUDMAIL_BASE_URL` is pointing at a `maillab/cloud-mail` server while `MAIL_PROVIDER` is still `cf_temp_email`:
+
+  ```text
+  [CloudMail] 管理员鉴权通过
+  [验证] CloudMail 登录成功
+  [验证] CloudMail 创建邮箱失败: 创建邮箱失败: 响应缺少 address 字段:
+         {'code': 401, 'message': '身份认证失效，请重新登录'}
+  ```
+
+  The `/admin/address` catch-all route on `maillab` servers sometimes returns HTTP 200, which makes the login step appear to succeed. The mismatch only surfaces when the actual account-creation call fails with a maillab-style error body.
+
+  To fix, set `MAIL_PROVIDER=maillab` and replace `CLOUDMAIL_*` credentials with `MAILLAB_*` credentials as shown in the maillab tab above.
+</Warning>
+
+## Migrating from cnitlrt/AutoTeam
+
+The original `cnitlrt/AutoTeam` upstream called its mail backend "cloudmail", which led many users to configure `CLOUDMAIL_BASE_URL` pointing at a `maillab/cloud-mail` server. The naming is confusing:
+
+| Term | What it actually is |
+|---|---|
+| `CLOUDMAIL_*` in AutoTeam-F | `dreamhunter2333/cloudflare_temp_email` (cf_temp_email) |
+| "cloudmail" in cnitlrt/AutoTeam | `maillab/cloud-mail` (a different project) |
+
+The split was formalised in v2026-04 when AutoTeam-F added explicit `MAIL_PROVIDER` selection. The `CLOUDMAIL_*` variable names were retained for backward compatibility with deployments already using the `dreamhunter2333` backend.
+
+**If you are migrating from cnitlrt/AutoTeam**, your existing `CLOUDMAIL_BASE_URL` / `CLOUDMAIL_PASSWORD` / `CLOUDMAIL_DOMAIN` values are almost certainly pointing at a `maillab/cloud-mail` server. Update your `.env` like this:
+
+```dotenv
+# Before (cnitlrt/AutoTeam style)
+CLOUDMAIL_BASE_URL=https://your-cloudmail.example.com
+CLOUDMAIL_PASSWORD=your_password
+CLOUDMAIL_DOMAIN=@example.com
+
+# After (AutoTeam-F with maillab provider)
+MAIL_PROVIDER=maillab
+MAILLAB_API_URL=https://your-cloudmail.example.com
+MAILLAB_USERNAME=admin@example.com
+MAILLAB_PASSWORD=your_password
+MAILLAB_DOMAIN=@example.com
+```
+
+The `CLOUDMAIL_DOMAIN` and `CLOUDMAIL_BASE_URL` variables can be removed or left in place — they are simply ignored when `MAIL_PROVIDER=maillab`.
+
+For full details on every variable see [Environment variable reference](/configuration/env-reference).

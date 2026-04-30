@@ -1,0 +1,221 @@
+---
+title: 'Environment variable reference for AutoTeam-F'
+description: 'Complete reference for every .env variable in AutoTeam-F: mail provider, CPA connection, Playwright proxy, auto-check tuning, and reconcile policy flags.'
+---
+
+The `.env` file is the single source of truth for all runtime behaviour in AutoTeam-F. Variables are loaded once at startup from the project root; if a key already exists in the process environment it takes precedence (useful for Docker secrets and CI overrides). Inline trailing comments are fully supported — for example `AUTO_CHECK_INTERVAL=300  # 5 minutes` is parsed correctly on all platforms.
+
+If no `.env` file exists the first time you run any command, the interactive setup wizard prompts you for every required value and writes the file from `.env.example`. You can skip the wizard and edit the file directly:
+
+```bash
+cp .env.example .env
+# then open .env in your editor
+```
+
+## Inline comment support
+
+AutoTeam-F strips everything after a `#` character that follows whitespace, so all of the following are valid:
+
+```dotenv
+AUTO_CHECK_THRESHOLD=10      # trigger rotation below 10 %
+AUTO_CHECK_INTERVAL=300      # 5 minutes
+RECONCILE_KICK_ORPHAN=true   # auto-kick orphan members
+```
+
+Comments must be separated from the value by at least one space — `KEY=value#no_space` is read as part of the value.
+
+## Mail provider
+
+<ParamField path="MAIL_PROVIDER" type="string" default="cf_temp_email">
+  Selects the temporary-email backend. Accepted values are `cf_temp_email` (the default, backed by
+  [dreamhunter2333/cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email))
+  and `maillab` (backed by [maillab/cloud-mail](https://github.com/maillab/cloud-mail)).
+  Any other value raises a `ValueError` at startup and lists the accepted options.
+  See [Configure your temporary email provider](/configuration/mail-providers) for a full setup guide.
+</ParamField>
+
+## cf\_temp\_email settings (CLOUDMAIL\_\*)
+
+These variables configure the `cf_temp_email` provider. They are required when `MAIL_PROVIDER=cf_temp_email` (the default) and ignored when `MAIL_PROVIDER=maillab`.
+
+<ParamField path="CLOUDMAIL_BASE_URL" type="string" required>
+  Full base URL of your deployed `dreamhunter2333/cloudflare_temp_email` worker API, including
+  the `/api` path segment if your deployment uses one. Example: `https://mail.example.com/api`.
+  AutoTeam-F appends paths like `/admin/new_address` and `/admin/mails` to this value.
+</ParamField>
+
+<ParamField path="CLOUDMAIL_PASSWORD" type="string" required>
+  The admin password configured in your `cloudflare_temp_email` deployment. Sent as the
+  `x-admin-auth` request header on every admin API call.
+</ParamField>
+
+<ParamField path="CLOUDMAIL_DOMAIN" type="string" required>
+  Email domain (including the leading `@`) used when creating temporary inboxes.
+  Example: `@mail.example.com`. Falls back to this value for maillab if `MAILLAB_DOMAIN` is not set.
+</ParamField>
+
+<ParamField path="CLOUDMAIL_EMAIL" type="string" deprecated>
+  Deprecated. Present only for backward compatibility with older `.env` files.
+  This variable is imported but never read by any active code path. Remove it from new deployments.
+</ParamField>
+
+## Maillab settings (MAILLAB\_\*)
+
+These variables configure the `maillab` provider. They are required when `MAIL_PROVIDER=maillab` and ignored otherwise.
+
+<ParamField path="MAILLAB_API_URL" type="string">
+  Full base URL of your deployed `maillab/cloud-mail` API. Example: `https://maillab.example.com`.
+  Required when `MAIL_PROVIDER=maillab`.
+</ParamField>
+
+<ParamField path="MAILLAB_USERNAME" type="string">
+  Email address of the maillab admin account used to authenticate via `POST /login`.
+  Required when `MAIL_PROVIDER=maillab`.
+</ParamField>
+
+<ParamField path="MAILLAB_PASSWORD" type="string">
+  Password for the maillab admin account.
+  Required when `MAIL_PROVIDER=maillab`.
+</ParamField>
+
+<ParamField path="MAILLAB_DOMAIN" type="string" default="falls back to CLOUDMAIL_DOMAIN">
+  Domain used when creating temporary inboxes via maillab. Must include the leading `@`.
+  If omitted, AutoTeam-F falls back to `CLOUDMAIL_DOMAIN`. At least one of the two domain
+  variables must be set.
+</ParamField>
+
+## CPA (CLIProxyAPI)
+
+<ParamField path="CPA_URL" type="string" default="http://127.0.0.1:8317">
+  Base URL of the CLIProxyAPI instance that serves Codex auth files to AI clients.
+  Startup validation calls `GET {CPA_URL}/v0/management/auth-files` to confirm connectivity.
+  Leave the default when running CPA on the same host as AutoTeam-F.
+</ParamField>
+
+<ParamField path="CPA_KEY" type="string" required>
+  Bearer token used to authenticate management API calls to CPA.
+  A 401 response during startup validation means this key is wrong.
+</ParamField>
+
+## Web panel / API authentication
+
+<ParamField path="API_KEY" type="string">
+  Secret key required to access the AutoTeam-F web panel and REST API. Pass it as
+  `Authorization: Bearer <API_KEY>` in every request, or as a `?key=<API_KEY>` query parameter.
+  If left empty, the API is open to any caller — only acceptable on a fully private network.
+  The setup wizard auto-generates a random key if you press Enter without typing a value.
+</ParamField>
+
+## Playwright proxy
+
+AutoTeam-F routes all browser automation (ChatGPT login, workspace invitation acceptance, Codex OAuth) through these proxy settings when set.
+
+<ParamField path="PLAYWRIGHT_PROXY_URL" type="string">
+  Proxy URL in the form `scheme://[user:pass@]host:port`. Supported schemes include `socks5`,
+  `http`, and `https`. Credentials embedded in the URL are URL-decoded automatically.
+  Example: `socks5://user:pass@host.docker.internal:1080`.
+</ParamField>
+
+<ParamField path="PLAYWRIGHT_PROXY_BYPASS" type="string">
+  Comma-separated list of hosts that should bypass the proxy.
+  Example: `localhost,127.0.0.1`. Recommended minimum to avoid routing container-local
+  callbacks through the proxy.
+</ParamField>
+
+## Auto-check (quota monitoring)
+
+These variables tune the background quota-monitoring loop that runs when AutoTeam-F is started in API mode.
+
+<ParamField path="AUTO_CHECK_THRESHOLD" type="number" default="10">
+  Quota percentage below which an account is considered "low". When at least
+  `AUTO_CHECK_MIN_LOW` accounts fall below this threshold, the rotation flow is triggered.
+  Accepts integer values between 0 and 100.
+</ParamField>
+
+<ParamField path="AUTO_CHECK_INTERVAL" type="number" default="300">
+  How often (in seconds) the auto-check loop inspects account quotas. Default is 300 seconds
+  (5 minutes). Decrease for more responsive rotation; increase to reduce API call volume.
+</ParamField>
+
+<ParamField path="AUTO_CHECK_MIN_LOW" type="number" default="2">
+  Minimum number of accounts that must be below `AUTO_CHECK_THRESHOLD` before rotation is
+  triggered. Prevents spurious rotations when only a single account is running low.
+</ParamField>
+
+## Reconcile policy
+
+These flags control what AutoTeam-F does when the workspace membership list and the local `accounts.json` are out of sync. Reconciliation runs automatically during `autoteam reconcile` and is also invoked by `cmd_check`.
+
+<ParamField path="RECONCILE_KICK_ORPHAN" type="boolean" default="true">
+  When `true`, accounts that are `active` in the ChatGPT Team workspace but whose local
+  `auth_file` is missing ("orphan" members) are automatically kicked from the workspace.
+  When `false`, these members are instead marked `STATUS_ORPHAN` and left for manual
+  intervention (e.g. re-logging in and re-importing the auth file).
+  See [Account states](/operations/account-states) for the full status lifecycle.
+</ParamField>
+
+<ParamField path="RECONCILE_KICK_GHOST" type="boolean" default="true">
+  When `true`, workspace members that have no corresponding local record at all ("ghost"
+  members) are automatically kicked. When `false`, AutoTeam-F only logs the discrepancy
+  and relies on `sync_account_states` to back-fill the ghost member into `accounts.json`.
+</ParamField>
+
+## Complete .env example
+
+The `.env.example` file shipped with the repository shows every variable with inline comments:
+
+```dotenv
+# ---- Mail Provider ----
+# Choose the temporary-email backend: cf_temp_email (default) | maillab
+#   - cf_temp_email = dreamhunter2333/cloudflare_temp_email
+#   - maillab       = maillab/cloud-mail
+MAIL_PROVIDER=cf_temp_email
+
+# CloudMail (cf_temp_email backend; CLOUDMAIL_* naming is kept for backward compatibility)
+CLOUDMAIL_BASE_URL=https://example.com/api
+CLOUDMAIL_PASSWORD=your_password           # cf_temp_email admin password
+CLOUDMAIL_DOMAIN=@example.com
+# CLOUDMAIL_EMAIL is deprecated; kept only for compatibility with old .env files
+CLOUDMAIL_EMAIL=
+
+# Maillab (active when MAIL_PROVIDER=maillab)
+# MAILLAB_API_URL=https://your-maillab.example.com
+# MAILLAB_USERNAME=admin@example.com
+# MAILLAB_PASSWORD=your_password
+# MAILLAB_DOMAIN=@example.com               # falls back to CLOUDMAIL_DOMAIN if unset
+
+# CPA (CLIProxyAPI)
+CPA_URL=http://127.0.0.1:8317
+CPA_KEY=your_key
+
+# API auth (leave empty to disable; anyone can access if unset)
+API_KEY=
+
+# Playwright browser proxy (optional)
+# Example: socks5://user:pass@host.docker.internal:1080
+PLAYWRIGHT_PROXY_URL=
+# Example: localhost,127.0.0.1
+PLAYWRIGHT_PROXY_BYPASS=
+
+# Auto-check (API mode only)
+AUTO_CHECK_INTERVAL=300      # check interval in seconds, default 5 minutes
+AUTO_CHECK_THRESHOLD=10      # rotate when quota drops below this percentage, default 10 %
+AUTO_CHECK_MIN_LOW=2         # minimum accounts below threshold before triggering rotation
+
+# Reconcile policy (autoteam reconcile / cmd_check auto-reconcile)
+RECONCILE_KICK_ORPHAN=true
+RECONCILE_KICK_GHOST=true
+```
+
+## Startup validation
+
+Every time AutoTeam-F starts with a complete configuration it runs two connectivity checks. Failures abort startup unless `AUTOTEAM_SKIP_VERIFY=1` is set (which downgrades the failure to a warning).
+
+**Mail provider check** — performs a full login, creates a temporary test inbox, then deletes it:
+
+- `cf_temp_email`: validates `CLOUDMAIL_BASE_URL`, `CLOUDMAIL_PASSWORD`, and `CLOUDMAIL_DOMAIN`.
+- `maillab`: validates `MAILLAB_API_URL`, `MAILLAB_USERNAME`, `MAILLAB_PASSWORD`, and the domain variable.
+
+Before the live check, AutoTeam-F runs a lightweight protocol-fingerprint probe (`_sniff_provider_mismatch`) that fetches `/admin/address` and `/login` from the configured base URL to detect common provider mismatches early. See [Configure your temporary email provider](/configuration/mail-providers) for details on what to expect when there is a mismatch.
+
+**CPA check** — calls `GET {CPA_URL}/v0/management/auth-files` with the bearer token. A 200 response confirms connectivity and logs the current file count. A 401 means `CPA_KEY` is wrong; a connection error means the service is unreachable.

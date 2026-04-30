@@ -1,0 +1,95 @@
+---
+title: "AutoTeam-F changelog and release history"
+description: "Changes in AutoTeam-F relative to the upstream cnitlrt/AutoTeam project — bug fixes, new features, and hardening work by release date."
+---
+
+AutoTeam-F is a fork of [cnitlrt/AutoTeam](https://github.com/cnitlrt/AutoTeam). The **F** stands for **Fix + Free**: the fork ships critical bug fixes and adds bulk free Personal account generation. This page tracks what changed and when.
+
+## Unreleased — 2026-04-25
+
+### Mail provider mismatch detection (issue #1)
+
+Users migrating from the upstream `cnitlrt/AutoTeam` had `CLOUDMAIL_*` vars pointing at a `maillab/cloud-mail` server, while this fork defaults `MAIL_PROVIDER=cf_temp_email` (which speaks the `dreamhunter2333/cloudflare_temp_email` protocol). The maillab server accepted the `/admin/address` request via a catch-all route, making login appear successful, then failed at `/admin/new_address` with `{code: 401, message: "身份认证失效"}`.
+
+- **fix(mail):** `CfTempEmailClient.login()` now detects maillab-style `{code, data}` responses and raises an explicit switch prompt. `create_temp_email()` adds a second-layer defence against maillab `{code, message}` responses.
+- **feat(setup_wizard):** `_sniff_provider_mismatch` probes `/admin/address` and `/login` routes at startup and warns when the detected server type does not match `MAIL_PROVIDER`.
+- **docs:** README recommends `cf_temp_email`; `docs/configuration.md` documents the mismatch scenario and resolution.
+- **docs:** Known limitation added — when a parent Team workspace is banned by OpenAI, all derived Personal accounts also become invalid.
+
+### invite-hardening round 2 — actual fixes
+
+- **fix(invite):** 5xx responses now classified as `server_error` and retried with back-off (previously swallowed as `other`).
+- **fix(invite):** `_DOMAIN_BLOCKED_KEYWORDS` narrowed to `not allowed`, `domain blocked`, `domain is not allowed`, `forbidden domain`, `domain not permitted` — removes `domain`/`forbidden`/`blocked` literals that matched email addresses falsely.
+- **fix(invite):** `errored_emails[].error/code/message` inner fields are now scanned in the body text.
+- **fix(invite):** POST retry adds 30% jitter to prevent synchronized re-collision under rate-limiting.
+- **fix(reconcile):** `dry_run` second-round over-cap prediction no longer skips — simulates remaining seats after round-1 kicks without re-fetching `/users`.
+- **fix(reconcile):** `RECONCILE_KICK_GHOST=false` now correctly suppresses ghost kicks (priority tuple changed from `(0,0)` to `(99,0)`).
+- **fix(reconcile):** `_find_team_auth_file` now only accepts `codex-{email}-team-*.json`; personal/plus plan auth files are rejected to prevent org-mismatch 401s.
+- **fix(reconcile):** After patching a missing auth file, the code now falls through to `_is_quota_exhausted_snapshot` so exhausted accounts are marked correctly instead of remaining active.
+- **fix(check):** `check_codex_quota` now returns `("network_error", None)` for DNS/timeout/SSL/5xx/429/4xx (non-401/403)/JSON parse failures. Only HTTP 401/403 returns `auth_error`.
+- **fix(check):** `_probe_standby_quota` on `network_error` no longer marks `STATUS_AUTH_INVALID` or writes `last_quota_check_at`, so the account retries on the next cycle rather than being locked out for 24 hours.
+- **fix(api):** `/api/status` summary now counts `auth_invalid` and `orphan` statuses.
+- **fix(web):** Dashboard `statusClass`/`dotClass`/`statusLabel` now handle `auth_invalid` (orange / "Auth Invalid") and `orphan` (amber / "Orphan") states.
+- **fix(.env.example):** Added `RECONCILE_KICK_ORPHAN` and `RECONCILE_KICK_GHOST` examples.
+- **fix(docs/api.md):** Updated `/api/tasks/check` and added `POST /api/admin/reconcile` documentation.
+
+### invite-hardening — initial implementation
+
+- **feat(invite):** `invite_member` now classifies errors (`rate_limited`/`network`/`domain_blocked`/`other`) and retries POST `/invites` with back-off `[5s, 15s]`. PATCH seat type failure keeps the `usage_based` codex seat instead of dropping the account. All paths record `seat_type` in `accounts.json`.
+- **feat(check):** `cmd_check --include-standby` probes the standby pool with 1.5 s/account rate-limiting and 24h deduplication. API: `POST /api/tasks/check {"include_standby": true}`.
+- **feat(reconcile):** `_reconcile_team_members` extended from 3 to 8 anomaly branches: orphan, misaligned, exhausted-not-kicked, ghost, over-cap, plus existing auth_invalid/exhausted/personal → KICK.
+- **feat(reconcile):** `dry_run` mode (`autoteam reconcile --dry-run` / `POST /api/admin/reconcile?dry_run=1`) returns structured dict without making changes.
+- **New statuses:** `auth_invalid`, `orphan`.
+- **New fields:** `seat_type` (chatgpt/codex/unknown), `last_quota_check_at` (epoch seconds).
+- **New config:** `RECONCILE_KICK_ORPHAN` (default true), `RECONCILE_KICK_GHOST` (default true).
+
+### maillab provider abstraction
+
+- **feat:** `MAIL_PROVIDER` env var selects between `cf_temp_email` (default) and `maillab`. Existing `from autoteam.cloudmail import CloudMailClient` imports continue to work via factory shim.
+- **refactor:** `cloudmail.py` split into `src/autoteam/mail/` package: `base.py` (ABC + helpers), `cf_temp_email.py`, `maillab.py`, `factory.py`.
+- **fix(maillab):** `list_emails` now passes `type=0` to retrieve RECEIVE-type messages (upstream omission caused empty inboxes).
+- **fix(maillab):** `list_accounts` uses cursor-based pagination (`lastSort` + `accountId`) to bypass the server-side 30-record cap.
+
+## Initial release — 2026-04-22
+
+Fork from `cnitlrt/AutoTeam` with the following changes:
+
+### New features
+
+- **Free account pipeline:** register → Team invite → kick from Team → Personal Codex OAuth. Triggered via web dashboard "Generate Free Accounts" or `POST /api/tasks/fill {"target": N, "leave_workspace": true}`.
+- **Soft stop:** running tasks can be cancelled cooperatively from Task History; current account registration finishes (~2 min) before exit.
+- **Failure classification:** `register_failures.json` records categorised failures (phone verification, duplicate, kick failure, OAuth, etc.).
+- **Self-diagnostics:** `GET /api/admin/diagnose` + `POST /api/admin/fix-account-id` for live 401 diagnosis and hot-fix.
+- **Batch delete:** multi-select in dashboard + one-shot kick + delete email + sync CPA.
+- **Auto-inspection:** background loop with configurable interval and threshold.
+
+### Bug fixes from upstream
+
+| Issue | Fix |
+|-------|-----|
+| `session_token` import stored wrong `account_id` | Now uses `/backend-api/accounts` as authoritative source with `/settings` verification |
+| Codex OAuth "Operation timed out" in Personal mode | Skip step-0 ChatGPT pre-login for Personal mode |
+| Registration password too short (< 12 chars) | Password generator changed to "two-word + 3-4 digits + symbol", producing 15-17 character passwords |
+| Task cancellation silently swallowed | Fixed `_run_task` reset/task_id exposure ordering |
+| Batch operations 300s hard timeout | `_PlaywrightExecutor` now computes timeout dynamically by batch size |
+| Team fill — 401 after members count not triggering fail-fast | Three consecutive 401/403 responses abort immediately, output body fragment |
+| Invite seat fallback failure silently dropped account | `invite_member` POST/PATCH retries with back-off; PATCH failure preserves codex seat |
+| `cmd_check` only scanned active accounts | `autoteam check --include-standby` adds standby probing with rate-limit and 24h dedup |
+| Network transient errors misclassified as auth_invalid | `check_codex_quota` now returns `network_error` for DNS/timeout/SSL/5xx/429 |
+
+## Historical commit log
+
+| Date | Commit | Description |
+|------|--------|-------------|
+| 2026-04-25 | `860a4f0` | refactor(mail): split cloudmail.py into mail provider abstraction layer |
+| 2026-04-24 | `5a35372` | fix(team-revoke): distinguish token risk control vs quota exhausted + watchdog cooldown |
+| 2026-04-24 | `3c26e88` | fix(team-shrink): inspection watchdog + force-refresh last_quota on false recovery |
+| 2026-04-24 | `3f13ba6` | feat(fill-personal): queue rejection, no seat borrowing when Team is full |
+| 2026-04-24 | `aeafda6` | fix(reuse): three-layer guard against standby false-recovery cycling exhausted accounts |
+| 2026-04-24 | `f6e9a4a` | feat(auto-replace): 1-for-1 immediate replacement when Team sub-account expires |
+| 2026-04-24 | `ceb9711` | fix(reinvite): must kick residual account on OAuth failure to prevent false standby |
+| 2026-04-24 | `9c24a6f` | feat(reconcile): cmd_check auto-reconcile entry + Team sub-account hard limit of 4 |
+| 2026-04-23 | `e760be9` | fix(codex-oauth): Personal mode rejects team-plan bundle + wait for sync after kick |
+| 2026-04-23 | `1963072` | feat(check): scan Personal account quotas in cmd_check |
+| 2026-04-23 | `07ef29f` | fix(fill-personal): fix account not actually being removed from Team |
+| 2026-04-22 | `3df0958` | feat: AutoTeam-F initial release — fork of cnitlrt/AutoTeam with free-account pipeline |

@@ -1,0 +1,253 @@
+---
+title: "Deploy AutoTeam-F with Docker Compose"
+description: "Run AutoTeam-F as a persistent background service using Docker Compose, with data volume mounting and optional proxy configuration."
+---
+
+Docker Compose is the recommended way to run AutoTeam-F in production. The container bundles Python, `uv`, Playwright, and Chromium with all system dependencies pre-installed. All runtime data is stored in a `./data` volume on the host, so the container itself is stateless — you can rebuild or upgrade it without losing accounts, sessions, or auth files.
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/ZRainbow1275/AutoTeam-F.git
+    cd AutoTeam-F
+    ```
+  </Step>
+
+  <Step title="Create the data directory and copy the example config">
+    ```bash
+    mkdir -p data
+    cp .env.example data/.env
+    ```
+
+    The `data/` directory is mounted into the container at `/app/data`. All persistent files are written here:
+
+    | Path | Contents |
+    |---|---|
+    | `data/.env` | Configuration (mail backend, CPA, API key, etc.) |
+    | `data/accounts.json` | Account pool state |
+    | `data/state.json` | Admin session token |
+    | `data/auths/` | Codex auth files for active and standby accounts |
+    | `data/screenshots/` | Playwright debug screenshots |
+
+    <Note>
+      Rebuilding or upgrading the container does not affect anything in `data/`. Your account pool and sessions persist across container lifecycle events.
+    </Note>
+  </Step>
+
+  <Step title="Edit data/.env">
+    Open `data/.env` in your editor and fill in the required values:
+
+    ```dotenv
+    # Mail backend — cf_temp_email (default) or maillab
+    MAIL_PROVIDER=cf_temp_email
+    CLOUDMAIL_BASE_URL=https://mail.your-domain.com/api
+    CLOUDMAIL_PASSWORD=your_cloudmail_admin_password
+    CLOUDMAIL_DOMAIN=@your-domain.com
+
+    # CLIProxyAPI
+    CPA_URL=http://127.0.0.1:8317
+    CPA_KEY=your_cpa_key
+
+    # API authentication (leave blank to allow unauthenticated access)
+    API_KEY=your_api_key
+    ```
+
+    The full list of available variables is in the [environment reference](/configuration/env-reference).
+
+    <Tip>
+      If you prefer not to edit the file manually before the first launch, skip this step and use the web-based config wizard instead (covered in step 5).
+    </Tip>
+  </Step>
+
+  <Step title="Start the container">
+    ```bash
+    docker compose up -d
+    ```
+
+    The `docker-compose.yml` builds the image from source, maps port `8787`, mounts the `./data` volume, and sets `restart: unless-stopped` so the service recovers automatically after a host reboot:
+
+    ```yaml
+    services:
+      autoteam:
+        build: .
+        ports:
+          - "8787:8787"
+        volumes:
+          - ./data:/app/data
+        restart: unless-stopped
+    ```
+
+    Watch the startup logs to confirm the server is running:
+
+    ```bash
+    docker compose logs -f
+    ```
+
+    You should see:
+
+    ```
+    INFO:     Uvicorn running on http://0.0.0.0:8787
+    ```
+  </Step>
+
+  <Step title="Configure via web dashboard (alternative to editing .env)">
+    If you did not pre-fill `data/.env`, open `http://your-server:8787` in a browser. AutoTeam-F detects the missing configuration and displays the setup wizard. Fill in the fields and click **Save** — AutoTeam-F validates connectivity to both the mail backend and CLIProxyAPI before writing `data/.env`.
+
+    After the wizard completes, the container continues running without a restart.
+
+    <Note>
+      The web wizard does not yet surface all `maillab` fields. If you switch to `maillab`, edit `data/.env` directly and add:
+
+      ```dotenv
+      MAIL_PROVIDER=maillab
+      MAILLAB_API_URL=https://your-maillab.example.com
+      MAILLAB_USERNAME=admin@example.com
+      MAILLAB_PASSWORD=your_password
+      MAILLAB_DOMAIN=@your-domain.com
+      ```
+
+      Then restart the container:
+
+      ```bash
+      docker compose restart
+      ```
+    </Note>
+  </Step>
+
+  <Step title="Configure a Playwright proxy (optional)">
+    If the container needs to route browser traffic through a SOCKS5 or HTTP proxy on the host, add the following to `data/.env`:
+
+    ```dotenv
+    PLAYWRIGHT_PROXY_URL=socks5://host.docker.internal:1080
+    PLAYWRIGHT_PROXY_BYPASS=localhost,127.0.0.1
+    ```
+
+    `host.docker.internal` resolves to the host machine's gateway from inside the container on Docker Desktop (Windows/macOS) and on recent Docker Engine versions on Linux. If you are on Linux and `host.docker.internal` is not available, use the explicit gateway IP from `docker network inspect bridge` or pass `--add-host=host.docker.internal:host-gateway` in your compose file.
+
+    If the proxy requires authentication:
+
+    ```dotenv
+    PLAYWRIGHT_PROXY_URL=socks5://username:password@host.docker.internal:1080
+    ```
+
+    Restart the container after changing this setting:
+
+    ```bash
+    docker compose restart
+    ```
+  </Step>
+
+  <Step title="Log in as admin and run your first rotation">
+    With the container running, complete the admin login and initial rotation as described in the [quickstart guide](/quickstart#log-in-as-admin). The web dashboard at `http://your-server:8787` works identically whether AutoTeam-F is running in Docker or directly on the host.
+
+    ```bash
+    # Trigger a rotation from the host if you have uv installed
+    # Or use the web dashboard — both work the same way
+    curl -X POST http://your-server:8787/api/tasks/rotate \
+      -H "Authorization: Bearer your_api_key" \
+      -H "Content-Type: application/json" \
+      -d '{"target": 5}'
+    ```
+  </Step>
+</Steps>
+
+## Data persistence details
+
+All data lives in `./data` on the host. The container entry point runs `chmod -R 777 /app/data` at startup to ensure write permissions inside the container. If you need to read files from the host as a non-root user and they appear with `nobody:nogroup` ownership, adjust permissions manually:
+
+```bash
+sudo chmod -R 777 data/
+```
+
+This does not affect container operation — it only matters for host-side access.
+
+## Common management commands
+
+```bash
+docker compose logs -f          # Stream live logs
+docker compose restart          # Restart the service (e.g. after editing data/.env)
+docker compose down             # Stop and remove the container
+docker compose up -d --build    # Rebuild the image and restart (after a code update)
+```
+
+## Troubleshooting
+
+### Container keeps restarting
+
+Check the logs for the failure reason:
+
+```bash
+docker compose logs
+```
+
+Common causes:
+
+- **Missing configuration** — `data/.env` is empty or `CLOUDMAIL_BASE_URL` / `CPA_URL` are placeholders. Fill in real values and run `docker compose restart`.
+- **Connectivity check failed at startup** — AutoTeam-F validates the mail backend and CPA on launch. If either is unreachable, the process exits. Verify the URLs are accessible from inside the container:
+
+  ```bash
+  docker compose run --rm autoteam curl -s https://mail.your-domain.com/api/health
+  ```
+
+### `data/` directory has permission errors
+
+The container entry point sets permissions automatically. If the host directory is still inaccessible:
+
+```bash
+sudo chmod -R 777 data/
+```
+
+### Configuration lost after `docker compose down`
+
+Verify the volume mount is present in `docker-compose.yml`:
+
+```yaml
+volumes:
+  - ./data:/app/data
+```
+
+If the line is missing, `data/` is not persisted and everything stored there is lost when the container is removed.
+
+### Duplicate file names in `data/auths/` after `pull-cpa`
+
+Older versions could produce files with inconsistent naming. Run a re-import to deduplicate and normalize:
+
+```bash
+docker compose exec autoteam uv run autoteam pull-cpa
+```
+
+This downloads auth files from CLIProxyAPI, removes duplicates, and rewrites them using the local naming convention.
+
+<Warning>
+  Do not run multiple AutoTeam-F instances pointing at the same `data/` directory simultaneously. The project allows only one concurrent Playwright operation, and simultaneous writes to `accounts.json` will corrupt state.
+</Warning>
+
+## Manual image build
+
+If you prefer to build and run the image without Compose:
+
+```bash
+docker build -t autoteam .
+docker run -d \
+  -p 8787:8787 \
+  -v $(pwd)/data:/app/data \
+  --restart unless-stopped \
+  autoteam
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Environment reference" icon="sliders" href="/configuration/env-reference">
+    Full list of every `.env` variable, including auto-check and reconciliation settings.
+  </Card>
+  <Card title="Account states" icon="circle-info" href="/operations/account-states">
+    Understand the active, standby, orphan, and ghost states in the account pool.
+  </Card>
+  <Card title="Reconciliation" icon="scale-balanced" href="/operations/reconcile">
+    Detect and clean up mismatched or ghost accounts with `autoteam reconcile`.
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/operations/troubleshooting">
+    Solutions for common Docker, login, and rotation errors.
+  </Card>
+</CardGroup>

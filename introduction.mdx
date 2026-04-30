@@ -1,0 +1,58 @@
+---
+title: "AutoTeam-F: what it is and how it works"
+description: "AutoTeam-F automates ChatGPT Team seat rotation, free account production, and Codex auth sync to CLIProxyAPI — the Fix + Free fork of cnitlrt/AutoTeam."
+---
+
+AutoTeam-F is an automation tool for managing ChatGPT Team workspaces. It handles seat rotation (removing low-quota accounts and replacing them with fresh ones), bulk production of free Personal accounts, and bidirectional sync of Codex authentication files with CLIProxyAPI. The **F** stands for **Fix + Free**: the fork closes a set of blocking bugs present in the upstream [cnitlrt/AutoTeam](https://github.com/cnitlrt/AutoTeam) project and adds the ability to mass-produce free Personal accounts from a Team workspace in a single automated flow.
+
+<Warning>
+  AutoTeam-F is intended for learning and research purposes only. Using this tool may violate OpenAI's Terms of Service. You are solely responsible for any consequences, including account bans or IP restrictions.
+</Warning>
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install AutoTeam-F and run your first rotation in minutes.
+  </Card>
+  <Card title="Docker deployment" icon="docker" href="/deployment/docker">
+    Run AutoTeam-F as a persistent container with Docker Compose.
+  </Card>
+  <Card title="Environment reference" icon="sliders" href="/configuration/env-reference">
+    Full list of every `.env` variable and its default value.
+  </Card>
+  <Card title="API overview" icon="code" href="/api/overview">
+    Explore the HTTP API that backs the web dashboard.
+  </Card>
+</CardGroup>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Intelligent rotation" icon="arrows-rotate" href="/features/rotation">
+    Accounts whose Codex quota drops below a configurable threshold are automatically moved to standby and replaced. Recovered standby accounts are reused before new registrations are attempted.
+  </Card>
+  <Card title="Free account production" icon="user-plus" href="/features/free-accounts">
+    Bulk-register accounts via a temporary email backend, invite them to the Team workspace, then have them leave so they retain a free Personal plan. The resulting OAuth tokens are pushed to CLIProxyAPI.
+  </Card>
+  <Card title="Web dashboard" icon="display" href="/features/web-dashboard">
+    A Vue 3 frontend served at port 8787. Covers account stats, pool operations, OAuth login, CPA sync, task history with live stop, real-time log streaming, and settings.
+  </Card>
+  <Card title="CPA bidirectional sync" icon="arrows-left-right" href="/features/cpa-sync">
+    Upload active auth files to CLIProxyAPI with one click, or pull them back to the local `auths/` directory. Duplicate files are deduplicated automatically on import.
+  </Card>
+  <Card title="OAuth import" icon="key" href="/features/oauth-import">
+    Log into Codex for Team or Personal accounts from the web dashboard. A localhost callback captures the token automatically; a manual paste fallback is available when the redirect fails.
+  </Card>
+  <Card title="Reconciliation" icon="scale-balanced" href="/operations/reconcile">
+    Detect and clean up orphan, ghost, mismatched, and exhausted-but-not-abandoned accounts. Configurable to kick automatically or flag for manual review.
+  </Card>
+</CardGroup>
+
+## How it works
+
+AutoTeam-F runs a FastAPI server that exposes both the web dashboard and an HTTP API. A background scheduler checks account quotas every 5 minutes (configurable). When quota falls below the threshold, it triggers a rotation: low-quota accounts are moved to standby, standby accounts with recovered quota are promoted back to active, and new accounts are registered to fill any remaining gap.
+
+New account registration uses Playwright (headless Chromium) to drive the ChatGPT sign-up flow. A temporary email backend (`cf_temp_email` by default, backed by [dreamhunter2333/cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email)) receives verification emails. Setting up an OpenAI Verified Domain for your email domain lets registered accounts join the Team workspace automatically without per-account invitations.
+
+All persistent state — the account pool (`accounts.json`), admin session (`state.json`), and Codex auth files (`auths/`) — lives in a single `data/` directory, which makes the Docker setup straightforward: mount `./data` as a volume and the container is stateless.

@@ -1,0 +1,188 @@
+---
+title: "AutoTeam-F CLI command reference"
+description: "All AutoTeam-F CLI commands with arguments, flags, and usage examples — api, rotate, fill, cleanup, check, sync, reconcile, admin-login, and more."
+---
+
+All AutoTeam-F commands are invoked with `uv run autoteam <command>`. The entrypoint is defined in `pyproject.toml` as `autoteam = "autoteam.manager:main"`. Running any command for the first time on an unconfigured system launches the interactive setup wizard.
+
+## Command overview
+
+| Command | Description |
+|---------|-------------|
+| `api` | Start web dashboard + HTTP API server |
+| `rotate [N]` | Smart rotation — fill Team to N total seats |
+| `fill [N]` | Fill Team members to N (Team mode) |
+| `cleanup [N]` | Remove excess members, keep N total |
+| `status` | Show account pool status |
+| `check [--include-standby]` | Check quotas for active (and optionally standby) accounts |
+| `add` | Auto-register and add one new account |
+| `manual-add` | Import one account via manual Codex OAuth |
+| `sync` | Push active auth files to CPA |
+| `pull-cpa` | Pull auth files from CPA to local |
+| `admin-login [--email EMAIL]` | Log in as ChatGPT Team admin |
+| `reconcile [--dry-run]` | Reconcile workspace members vs local account pool |
+
+---
+
+## `api`
+
+Start the web dashboard and HTTP API server.
+
+```bash
+uv run autoteam api
+```
+
+- Default port: **8787**
+- Opens `http://localhost:8787` in the browser for the web panel
+- Runs background auto-inspection on the configured interval (`AUTO_CHECK_INTERVAL`, default 300s)
+- A first-time setup wizard runs if `.env` is not configured
+
+---
+
+## `rotate [N]`
+
+Smart rotation: sync Team roster, check quotas, kick exhausted accounts, recycle standby accounts with restored quota, register new accounts if needed, then sync active auth files to CPA.
+
+```bash
+uv run autoteam rotate 5
+```
+
+**Argument:** `N` — target Team total headcount (default: 5). This is the **total** number of Team members, including the owner and any external members.
+
+<Note>
+If your Team already has an owner plus two external members, `rotate 5` will maintain 2 managed accounts, not 5.
+</Note>
+
+---
+
+## `fill [N]`
+
+Fill the Team to N members. Similar to `rotate` but focused on adding members rather than the full rotation cycle.
+
+```bash
+uv run autoteam fill 5
+# Generate free Personal accounts (leave workspace = true):
+# Use the web dashboard "Generate Free Accounts" or API:
+# POST /api/tasks/fill {"target": 3, "leave_workspace": true}
+```
+
+**Argument:** `N` — target Team total headcount (default: 5).
+
+---
+
+## `cleanup [N]`
+
+Remove excess members from the Team, keeping only N total seats.
+
+```bash
+uv run autoteam cleanup 5
+```
+
+**Argument:** `N` — number of seats to retain. Accounts are removed from oldest/lowest-quota first.
+
+---
+
+## `status`
+
+Print a summary of the local account pool.
+
+```bash
+uv run autoteam status
+```
+
+Shows each account's email, status (active/standby/exhausted/personal/pending/auth_invalid/orphan), quota, and last check time.
+
+---
+
+## `check [--include-standby]`
+
+Check quota for all active accounts. Optionally probe the standby pool too.
+
+```bash
+uv run autoteam check
+uv run autoteam check --include-standby
+```
+
+**Flag:** `--include-standby` — also probes standby accounts. Applies rate-limiting (1.5 s/account) and 24-hour deduplication so the same account isn't re-probed within 24 hours. Accounts that return 401/403 are marked `auth_invalid`; accounts with network errors (DNS/timeout/SSL/5xx/429) are skipped without updating status so they retry next cycle.
+
+Also runs `_reconcile_team_members` automatically to detect orphan, ghost, and misaligned accounts.
+
+---
+
+## `add`
+
+Auto-register a new ChatGPT account using the configured temporary email backend, then invite it to the Team and run Codex OAuth.
+
+```bash
+uv run autoteam add
+```
+
+Requires the mail provider to be configured (`CLOUDMAIL_*` or `MAILLAB_*`). One Playwright session at a time — will block if another operation is running.
+
+---
+
+## `manual-add`
+
+Import an existing account into the pool via the Codex OAuth flow with manual or automatic callback.
+
+```bash
+uv run autoteam manual-add
+```
+
+Generates a Codex auth URL, attempts to listen for the callback at `localhost:1455/auth/callback`. If the browser is on a different machine, paste the redirect URL when prompted.
+
+---
+
+## `sync`
+
+Push all `active` accounts' Codex auth files from the local `auths/` directory to CPA.
+
+```bash
+uv run autoteam sync
+```
+
+Only active accounts are synced. Standby, exhausted, and personal accounts are excluded.
+
+---
+
+## `pull-cpa`
+
+Pull all `codex-*.json` auth files from CPA to the local `auths/` directory.
+
+```bash
+uv run autoteam pull-cpa
+```
+
+- Deduplicates per account — keeps only the freshest file based on `last_refresh` and `expired`
+- Renames files to the local `codex-{email}-{plan}-{hash}.json` convention
+- Adds newly imported accounts to `accounts.json` with status `standby`
+
+---
+
+## `admin-login`
+
+Log in as the ChatGPT Team admin account using Playwright-assisted browser flow.
+
+```bash
+uv run autoteam admin-login
+uv run autoteam admin-login --email admin@example.com
+```
+
+**Flag:** `--email EMAIL` — pre-fill the email address to skip the prompt.
+
+Saves session to `state.json` including email, session token, workspace ID, and workspace name. Required before any Team operation (rotate, fill, check, etc.).
+
+---
+
+## `reconcile [--dry-run]`
+
+Compare workspace members against the local `accounts.json` and repair anomalies: orphan accounts (workspace seat but no local auth file), ghost accounts (in workspace but no local record), misaligned accounts (workspace active but local standby), exhausted accounts not yet kicked, and over-cap situations.
+
+```bash
+uv run autoteam reconcile
+uv run autoteam reconcile --dry-run
+```
+
+**Flag:** `--dry-run` — diagnose only, no changes made. Returns a structured report with counts for each anomaly type.
+
+See [Reconcile account anomalies](/operations/reconcile) for full details.

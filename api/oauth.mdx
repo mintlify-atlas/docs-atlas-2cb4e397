@@ -1,0 +1,179 @@
+---
+title: "OAuth import and Codex sync API endpoints"
+description: "Start, poll, and complete the manual Codex OAuth account import flow, plus main-codex sync endpoints for the admin account in AutoTeam-F."
+---
+
+The OAuth endpoints handle two distinct flows: importing an existing account via the Codex OAuth callback, and syncing the admin's main Codex credentials to CPA separately from the rotation pool. Both flows are multi-step and stateful. All endpoints require `Authorization: Bearer <API_KEY>`.
+
+## Manual account OAuth import
+
+This flow generates a Codex OAuth URL and waits for the callback. If AutoTeam-F and your browser are on the same machine, the callback at `localhost:1455/auth/callback` is received automatically. Otherwise, paste the redirect URL manually.
+
+### GET /api/manual-account/status
+
+Check the current state of the manual OAuth import flow.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/manual-account/status
+```
+
+**Response fields:**
+
+<ResponseField name="status" type="string">
+  `idle` — no flow active  
+  `pending_callback` — waiting for the OAuth callback  
+  `completed` — account imported successfully  
+  `error` — flow failed
+</ResponseField>
+
+<ResponseField name="auth_url" type="string">
+  The Codex OAuth URL to open in a browser
+</ResponseField>
+
+<ResponseField name="callback_received" type="boolean">
+  Whether the OAuth callback has been received
+</ResponseField>
+
+<ResponseField name="callback_source" type="string">
+  `auto` — received via localhost:1455 listener  
+  `manual` — submitted via POST /api/manual-account/callback
+</ResponseField>
+
+<ResponseField name="auto_callback_available" type="boolean">
+  Whether the local callback listener started successfully on port 1455
+</ResponseField>
+
+<ResponseField name="account" type="object">
+  Populated when status is `completed` — the imported account details
+</ResponseField>
+
+### POST /api/manual-account/start
+
+Start the OAuth import flow. Returns an `auth_url` to open in a browser.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/manual-account/start
+```
+
+Open the returned `auth_url` in a browser and complete the OpenAI login. If `auto_callback_available` is `true`, the flow completes automatically. Otherwise, proceed to submit the callback URL manually.
+
+### POST /api/manual-account/callback
+
+Submit the redirect URL you received after completing the OpenAI login in your browser.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"callback_url": "http://localhost:1455/auth/callback?code=...&state=..."}' \
+  http://localhost:8787/api/manual-account/callback
+```
+
+<ParamField body="callback_url" type="string" required>
+  The full redirect URL from your browser's address bar after completing the OpenAI OAuth login
+</ParamField>
+
+### POST /api/manual-account/cancel
+
+Cancel the active OAuth import flow.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/manual-account/cancel
+```
+
+### Complete curl example
+
+```bash
+KEY="YOUR_API_KEY"
+BASE="http://localhost:8787"
+
+# 1. Start the flow
+RESP=$(curl -s -X POST -H "Authorization: Bearer $KEY" $BASE/api/manual-account/start)
+echo $RESP | jq .auth_url   # open this URL in your browser
+
+# 2. Poll until completed or you have the callback URL
+curl -s -H "Authorization: Bearer $KEY" $BASE/api/manual-account/status | jq .status
+
+# 3a. If auto_callback_available=false, submit the URL manually
+curl -s -X POST \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"callback_url\": \"$CALLBACK_URL\"}" \
+  $BASE/api/manual-account/callback
+
+# 3b. Or just poll until status=completed if auto callback works
+```
+
+---
+
+## Main Codex sync (admin account)
+
+Sync the admin account's own Codex credentials to CPA. This is separate from the rotation pool — the admin's auth file is saved as `auths/codex-main-*.json` and does not participate in seat rotation.
+
+Requires admin login to be completed first (see [Admin login](/configuration/admin-login)).
+
+### GET /api/main-codex/status
+
+Check the current state of the main Codex sync flow.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/main-codex/status
+```
+
+### POST /api/main-codex/start
+
+Start the main Codex OAuth sync flow for the admin account.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/main-codex/start
+```
+
+### POST /api/main-codex/password
+
+Submit the password step if prompted during the Codex sync flow.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"password": "your-password"}' \
+  http://localhost:8787/api/main-codex/password
+```
+
+### POST /api/main-codex/code
+
+Submit the email verification code if prompted.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"code": "123456"}' \
+  http://localhost:8787/api/main-codex/code
+```
+
+### POST /api/main-codex/cancel
+
+Cancel the active main Codex sync flow.
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/main-codex/cancel
+```
+
+---
+
+## Setup endpoints (no auth required)
+
+These three endpoints do not require an API key and are used during initial configuration.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/setup/status` | Check whether initial configuration is complete |
+| `POST` | `/api/setup/save` | Save initial configuration (mail provider, CPA, API key) |
+| `GET` | `/api/auth/check` | Verify that the provided API key is valid |

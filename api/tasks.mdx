@@ -1,0 +1,166 @@
+---
+title: "Background task API endpoints for AutoTeam-F"
+description: "POST endpoints that trigger async Playwright operations — rotate, fill, check, add, cleanup — returning a task_id for polling status."
+---
+
+Background task endpoints trigger Playwright-based operations that run asynchronously. Each returns `202 Accepted` with a `task_id`. Poll `GET /api/tasks/{task_id}` to check progress and retrieve results. Only one Playwright operation can run at a time — a second request while one is active returns `409 Conflict`.
+
+All endpoints require `Authorization: Bearer <API_KEY>`.
+
+## Polling pattern
+
+```bash
+# Start a task
+RESPONSE=$(curl -s -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"target": 5}' \
+  http://localhost:8787/api/tasks/rotate)
+
+TASK_ID=$(echo $RESPONSE | jq -r '.task_id')
+
+# Poll for result
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/tasks/$TASK_ID
+```
+
+---
+
+## POST /api/tasks/rotate
+
+Run smart rotation: sync Team roster, check quotas, kick exhausted accounts, recycle standby accounts with restored quota, register new accounts if needed, then push active auth files to CPA.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"target": 5}' \
+  http://localhost:8787/api/tasks/rotate
+```
+
+<ParamField body="target" type="integer">
+  Target Team total headcount including owner and external members (default: 5)
+</ParamField>
+
+---
+
+## POST /api/tasks/fill
+
+Fill Team membership to the target count. Use `leave_workspace: true` to generate free Personal plan accounts (the account is registered, invited to Team, then kicked so it leaves to Personal OAuth).
+
+```bash
+# Standard fill
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"target": 5}' \
+  http://localhost:8787/api/tasks/fill
+
+# Generate free Personal accounts
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"target": 3, "leave_workspace": true}' \
+  http://localhost:8787/api/tasks/fill
+```
+
+<ParamField body="target" type="integer">
+  Target Team total headcount (default: 5)
+</ParamField>
+
+<ParamField body="leave_workspace" type="boolean">
+  When `true`, newly registered accounts are kicked from the Team after joining so they run as Personal plan accounts. Batch size is capped so `baseline + batch ≤ 4`.
+</ParamField>
+
+---
+
+## POST /api/tasks/check
+
+Check Codex quotas for active accounts. Optionally probe standby accounts too.
+
+```bash
+# Check active only (default)
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{}' \
+  http://localhost:8787/api/tasks/check
+
+# Also probe standby pool
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"include_standby": true}' \
+  http://localhost:8787/api/tasks/check
+```
+
+<ParamField body="include_standby" type="boolean">
+  When `true`, probes standby accounts with a 1.5 s/account rate limit and 24-hour deduplication. Accounts with 401/403 are marked `auth_invalid`; network errors are skipped without updating status (default: `false`)
+</ParamField>
+
+---
+
+## POST /api/tasks/add
+
+Auto-register one new ChatGPT account using the configured mail provider, invite it to the Team, and run Codex OAuth.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/tasks/add
+```
+
+---
+
+## POST /api/tasks/cleanup
+
+Remove excess Team members, keeping at most `max_seats` total.
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"max_seats": 5}' \
+  http://localhost:8787/api/tasks/cleanup
+```
+
+<ParamField body="max_seats" type="integer">
+  Maximum number of Team seats to keep. Pass `null` to use the default configured target.
+</ParamField>
+
+---
+
+## GET /api/tasks
+
+List all background tasks with their status and summary.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/tasks
+```
+
+<ResponseField name="tasks" type="array">
+  Array of task objects
+  <Expandable title="task fields">
+    <ResponseField name="task_id" type="string">Unique task identifier</ResponseField>
+    <ResponseField name="type" type="string">Task type: rotate, fill, check, add, cleanup</ResponseField>
+    <ResponseField name="status" type="string">running, completed, failed, cancelled</ResponseField>
+    <ResponseField name="created_at" type="number">Unix timestamp when the task was created</ResponseField>
+    <ResponseField name="result" type="object">Present when status is completed or failed</ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## GET /api/tasks/{task_id}
+
+Get the status and result of a specific background task.
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8787/api/tasks/TASK_ID_HERE
+```
+
+<ParamField path="task_id" type="string" required>
+  Task ID returned by the POST endpoint
+</ParamField>

@@ -1,81 +1,202 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Get started with AutoTeam-F in under 10 minutes"
+description: "Install AutoTeam-F, complete the first-time config wizard, log in as ChatGPT Team admin, and run your first seat rotation in minutes."
 ---
 
-## Get started in three steps
+This guide walks you through a fresh install of AutoTeam-F on a Linux, Windows, or macOS machine. By the end you will have the API server running, the web dashboard accessible, and at least one successful rotation completed that pushes active Codex auth files to CLIProxyAPI.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
+  <Step title="Gather prerequisites">
+    Before installing, make sure you have the following services available:
 
-### Step 1: Set up your local environment
+    | Requirement | Details |
+    |---|---|
+    | **ChatGPT Team account** | The admin account that owns the workspace. Must have an active Team subscription. |
+    | **Temporary email backend** | Needed for automated account registration. Either `cf_temp_email` ([dreamhunter2333/cloudflare_temp_email](https://github.com/dreamhunter2333/cloudflare_temp_email), recommended) or `maillab` ([maillab/cloud-mail](https://github.com/maillab/cloud-mail)). |
+    | **CLIProxyAPI** | The Codex auth proxy that AutoTeam-F syncs to. Self-host from [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). |
+    | **Python 3.10+** | Required by the `uv` package manager. |
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    <Note>
+      Use a residential IP or a clean VPS IP. Datacenter IPs are frequently flagged by OpenAI and Cloudflare, which will cause registration failures.
+    </Note>
 
-### Step 2: Deploy your changes
+    #### Set up an OpenAI Verified Domain (recommended)
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    Without a verified domain, every new account must be manually invited to the workspace. Verified domains allow accounts registered with that email domain to join automatically.
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    1. Open ChatGPT → **Settings** → **Account**
+    2. Under **Verified Domains**, click **Verify new domain**
+    3. Enter the domain backing your temporary email service (e.g. `your-domain.com`)
+    4. Add the DNS TXT record OpenAI provides at your DNS registrar
+    5. Click **Check** — the domain shows as verified once the record propagates
+    6. In **Workspace → Identity & Access**, enable **Automatic account creation**
+  </Step>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+  <Step title="Install AutoTeam-F">
+    Clone the repository, then install dependencies and Playwright's Chromium browser.
 
-### Step 3: Go live
+    <Tabs>
+      <Tab title="Linux">
+        The `setup.sh` script installs `xvfb` (required for headless Chromium on servers without a display), `uv`, Python dependencies, and Playwright in one step:
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+        ```bash
+        git clone https://github.com/ZRainbow1275/AutoTeam-F.git
+        cd AutoTeam-F
+        bash setup.sh
+        ```
+
+        The script also copies `.env.example` to `.env` if no `.env` file exists yet.
+      </Tab>
+      <Tab title="Windows / macOS">
+        Windows and macOS do not need `xvfb`. Install `uv` first if you do not have it, then run:
+
+        ```bash
+        git clone https://github.com/ZRainbow1275/AutoTeam-F.git
+        cd AutoTeam-F
+        uv sync
+        uv run playwright install chromium
+        ```
+
+        Copy the example config file:
+
+        ```bash
+        cp .env.example .env
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Start the API server">
+    ```bash
+    uv run autoteam api
+    ```
+
+    This starts the FastAPI server and Vue 3 web dashboard on port **8787**. On first run, if no configuration is detected, the server redirects to the setup wizard automatically.
+
+    ```
+    INFO:     Started server process [12345]
+    INFO:     Uvicorn running on http://0.0.0.0:8787
+    ```
+
+    Leave this terminal open. Open `http://localhost:8787` in your browser to proceed.
+  </Step>
+
+  <Step title="Complete the first-time config wizard">
+    The web dashboard shows a configuration form on first launch. Fill in each field:
+
+    | Field | Description |
+    |---|---|
+    | **Mail Provider** | `cf_temp_email` (default, recommended) or `maillab` |
+    | **CloudMail API URL** | Base URL of your `cf_temp_email` deployment, e.g. `https://mail.your-domain.com/api` |
+    | **CloudMail admin password** | The `x-admin-auth` password for your CloudMail instance |
+    | **Email domain** | Domain used to create temp addresses, e.g. `@your-domain.com` |
+    | **CPA management key** | The `secret-key` from your CLIProxyAPI instance |
+    | **API auth key** | Leave blank to auto-generate, or enter a custom key |
+
+    AutoTeam-F verifies connectivity to both the mail backend and CLIProxyAPI before saving. If either check fails, the wizard shows the specific error so you can correct the config before proceeding.
+
+    <Note>
+      If you selected `maillab` as the mail provider, the wizard does not yet expose all maillab fields. After saving the wizard output, open `.env` and add the following, then restart the server:
+
+      ```dotenv
+      MAIL_PROVIDER=maillab
+      MAILLAB_API_URL=https://your-maillab.example.com
+      MAILLAB_USERNAME=admin@example.com
+      MAILLAB_PASSWORD=your_password
+      MAILLAB_DOMAIN=@your-domain.com
+      ```
+    </Note>
+
+    You can also skip the wizard entirely by editing `.env` directly before starting the server:
+
+    ```dotenv
+    MAIL_PROVIDER=cf_temp_email
+    CLOUDMAIL_BASE_URL=https://mail.your-domain.com/api
+    CLOUDMAIL_PASSWORD=your_password
+    CLOUDMAIL_DOMAIN=@your-domain.com
+    CPA_URL=http://127.0.0.1:8317
+    CPA_KEY=your_cpa_key
+    API_KEY=your_api_key
+    ```
+  </Step>
+
+  <Step title="Log in as admin">
+    AutoTeam-F needs a saved session for your ChatGPT Team admin account to invite and manage workspace members. This is separate from the API key used to access the dashboard.
+
+    1. Open `http://localhost:8787` and enter your API key to access the dashboard
+    2. Navigate to **Settings**
+    3. Under **Admin login**, enter your Team admin email address and click **Start login**
+    4. Complete the login flow (password or email verification code) in the browser popup
+    5. When prompted, select your Team workspace
+    6. The session is saved to `state.json` — you will not need to log in again unless the session expires
+
+    You can also do this from the CLI:
+
+    ```bash
+    uv run autoteam admin-login --email your-admin@example.com
+    ```
+  </Step>
+
+  <Step title="Run your first rotation">
+    With the admin session in place, trigger a rotation targeting 5 total Team seats:
+
+    ```bash
+    uv run autoteam rotate 5
+    ```
+
+    The number `5` is the **total Team headcount target**, not the number of new accounts to add. Existing members — including the owner and any external members — count toward this total.
+
+    The rotation runs these steps in order:
+
+    1. Sync actual Team members from the ChatGPT workspace to the local account pool
+    2. Check Codex quota for all active accounts
+    3. Move accounts below the quota threshold to standby
+    4. Promote standby accounts whose quota has recovered
+    5. Register new accounts to fill any remaining gap
+    6. Push active auth files to CLIProxyAPI
+
+    You can also trigger a rotation from the web dashboard under **Account pool operations → Smart rotate**.
+  </Step>
+
+  <Step title="Verify in the web dashboard">
+    Open `http://localhost:8787` and check the **Dashboard** page. You should see:
+
+    - Active account count matching your rotation target
+    - Account status table with `active` entries
+    - Recent sync activity in **Sync center**
+
+    The background inspector runs every 5 minutes by default (`AUTO_CHECK_INTERVAL=300`). When at least 2 accounts (`AUTO_CHECK_MIN_LOW=2`) drop below 10% quota (`AUTO_CHECK_THRESHOLD=10`), a rotation triggers automatically.
+
+    <Tip>
+      To adjust the inspector frequency or thresholds, edit the corresponding variables in `.env` and restart the server. See the [environment reference](/configuration/env-reference) for all options.
+    </Tip>
+  </Step>
+</Steps>
+
+## Common follow-up commands
+
+```bash
+uv run autoteam status        # Show account pool status
+uv run autoteam check         # Check quotas for all active accounts
+uv run autoteam rotate 8      # Re-rotate to a new target headcount
+uv run autoteam sync          # Push auth files to CLIProxyAPI
+uv run autoteam pull-cpa      # Pull auth files back from CLIProxyAPI
+uv run autoteam cleanup 5     # Remove accounts above the target count
+```
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Docker deployment" icon="docker" href="/deployment/docker">
+    Run AutoTeam-F as a persistent background service with Docker Compose.
+  </Card>
+  <Card title="Environment reference" icon="sliders" href="/configuration/env-reference">
+    All `.env` variables, defaults, and descriptions.
+  </Card>
+  <Card title="Mail provider configuration" icon="envelope" href="/configuration/mail-providers">
+    Configure `cf_temp_email` or switch to `maillab`.
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/operations/troubleshooting">
+    Solutions for common install, login, and rotation errors.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

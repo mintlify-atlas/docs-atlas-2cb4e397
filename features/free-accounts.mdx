@@ -1,0 +1,88 @@
+---
+title: "Bulk-generate free Personal Codex accounts in AutoTeam-F"
+description: "Register OpenAI accounts, briefly invite them to the Team for the OAuth handshake, then remove them so each becomes an independent Personal Codex account."
+---
+
+Free account generation is the flagship addition in the AutoTeam-F fork (the "F = Free" half of the name). Instead of consuming a permanent Team seat, each new account goes through a controlled lifecycle: it is registered with a temporary email, briefly invited to the Team workspace to complete the OAuth invite handshake, then removed from the Team so it becomes an independent Personal account. The resulting auth token carries a `free` plan type and can be pushed to CLIProxyAPI for use by Codex CLI clients independently of the Team rotation pool.
+
+## Registration pipeline
+
+<Steps>
+  <Step title="Register a new OpenAI account">
+    A temporary email address is created via the configured mail provider (`cf_temp_email` or `maillab`). Playwright completes the ChatGPT registration form, including any email verification codes.
+  </Step>
+  <Step title="Invite to Team workspace">
+    The new account is added to your ChatGPT Team workspace. This step is necessary for the Codex OAuth flow to issue a token tied to the correct account.
+  </Step>
+  <Step title="Leave the workspace">
+    When `leave_workspace: true` is set (the default for free account generation), the account is immediately removed from the Team after the invite handshake completes. The account becomes a standalone Personal account that no longer occupies a Team seat.
+  </Step>
+  <Step title="Personal OAuth">
+    AutoTeam-F completes a Codex OAuth flow in `use_personal` mode. This bypasses the step-0 ChatGPT pre-login that would otherwise route the token back to the Team workspace and issues a `free` plan token instead. The token is saved as a `codex-{email}-free-{hash}.json` auth file.
+  </Step>
+</Steps>
+
+## Triggering free account generation
+
+### Web dashboard
+
+Open the **Account Pool** page and click the **Generate Free Accounts** button. A dialog lets you choose the target count. The run appears immediately in [Task History](/features/web-dashboard).
+
+### API
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"target": 3, "leave_workspace": true}' \
+  http://localhost:8787/api/tasks/fill
+```
+
+Set `"leave_workspace": true` to trigger the free-account pipeline. Omitting it or passing `false` runs the standard Team fill instead. See [API — Tasks](/api/tasks) for the full schema.
+
+## Team seat limit
+
+OpenAI limits ChatGPT Team workspaces to a maximum of 5 members (1 owner + 4 sub-accounts). AutoTeam-F enforces this constraint automatically:
+
+- Before each batch, it calculates `baseline + batch_size`.
+- If the total would exceed 4 sub-account slots, the batch is silently shrunk to fit.
+- For example, if 3 slots are already occupied, a requested batch of 5 is reduced to 1.
+
+This means very small batches may be produced when the workspace is near-full. Kick or rotate out existing members first to make room for larger batches.
+
+## Soft-stop behavior
+
+Long-running free account generation can be interrupted at any time via the **Stop** button in [Task History](/features/web-dashboard). However, clicking Stop does not immediately kill the Playwright session:
+
+- The system finishes registering the **current account** before exiting (approximately 2 minutes).
+- Any already-completed accounts in the batch are saved normally.
+- Partially-completed accounts are not created — there are no half-registered orphans.
+
+<Note>
+Only one Playwright session can run at a time. Starting a second task (rotate, fill, add, etc.) while free account generation is in progress will queue the new task until the current session completes or the soft-stop finishes.
+</Note>
+
+## Failure classification
+
+Each registration attempt is classified and persisted to `register_failures.json` so you can diagnose patterns without reading through raw logs. The tracked failure categories are:
+
+| Category | Meaning |
+|---|---|
+| `phone` | OpenAI requested phone verification, which the automated flow cannot complete |
+| `duplicate` | The generated email address was already registered with OpenAI |
+| `kick` | Removing the account from the Team workspace failed |
+| `oauth` | The Codex OAuth step failed (e.g. the Personal plan token was not issued) |
+| `register` | General registration failure (CAPTCHA timeout, network error, etc.) |
+| `mail` | Temporary email creation or verification code retrieval failed |
+
+Review `register_failures.json` in the project root after a run to identify the dominant failure mode and adjust your proxy or mail provider configuration accordingly.
+
+<Warning>
+If the parent (admin) account's ChatGPT Team workspace is revoked by OpenAI, all Personal accounts derived through this pipeline — accounts that went through the Team invite then left — also become invalid. OpenAI's risk engine correlates accounts by IP, device fingerprint, and invite chain, not only by workspace membership. If the admin account is banned, all derived Personal accounts need to be regenerated from a clean parent account.
+</Warning>
+
+## Related pages
+
+- [Rotation](/features/rotation) — how Team seats are managed after free accounts are created
+- [CPA sync](/features/cpa-sync) — push Personal account auth files to CLIProxyAPI
+- [Environment reference](/configuration/env-reference) — mail provider and proxy settings
